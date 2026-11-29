@@ -94,8 +94,9 @@ def analyze(lines: list[str], manifest: dict, submissions=()) -> dict:
     return {
         "model": manifest["model"],
         "mode": header.get("mode", "unspecified"),
+        "status": "captured" if draws else "empty_capture",
         "draw_count": len(draws),
-        "replacement_draw_count": sum(bool(draw.get("replacement_model")) for draw in draws),
+        "replacement_draw_count": sum(bool(draw.get("replacement_model") or draw.get("routed_arena")) for draw in draws),
         "sampled_frame_count": len(frame_counts),
         "frame_source": header.get("frame_source", "legacy_game_counter"),
         "commands_scope": header.get("commands_scope", "prefix_only"),
@@ -121,16 +122,23 @@ def main() -> None:
     parser.add_argument("capture", type=Path)
     parser.add_argument("diagnostic", type=Path)
     parser.add_argument("--submission-log", type=Path)
+    parser.add_argument("--mode", default="unspecified")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    lines = args.capture.read_text().splitlines()
+    lines = args.capture.read_text().splitlines() if args.capture.is_file() else []
     samples = []
     if args.submission_log:
         with args.submission_log.open() as source:
             samples = queue_samples(source)
-    report = analyze(lines, json.loads(args.diagnostic.read_text()), samples)
+    if lines:
+        report = analyze(lines, json.loads(args.diagnostic.read_text()), samples)
+    else:
+        report = {"mode": args.mode, "status": "empty_capture", "draw_count": 0,
+                  "capture_file_created": args.capture.is_file(), "queue_samples": samples}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
+    if not report["draw_count"]:
+        parser.exit(2, "Capture contains zero draw records. Check the launch log and try zero delay.\n")
     print(f"{report['draw_count']} draw records; {len(report['matched_slots'])} expected slots seen")
 
 

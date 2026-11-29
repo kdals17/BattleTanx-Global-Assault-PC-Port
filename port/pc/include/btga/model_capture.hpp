@@ -26,6 +26,7 @@ struct ModelCaptureRecord {
     std::uint32_t frame = 0;
     std::uint32_t model = 0;
     std::uint32_t replacement_model = 0;
+    std::uint32_t routed_arena = 0;
     std::uint32_t transform = 0;
     std::uint32_t slot = 0xFFFFFFFFU;
     std::uint32_t part_list = 0;
@@ -74,6 +75,6 @@ private:
 void observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
                         std::uint32_t object, std::uint32_t stack,
                         std::uint32_t render_flags, ModelCapture& capture, std::uint32_t frame,
-                        std::uint32_t replacement_model = 0);
+                        std::uint32_t replacement_model = 0, std::uint32_t routed_arena = 0);
 
 } // namespace btga

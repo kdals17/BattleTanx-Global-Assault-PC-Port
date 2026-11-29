@@ -46,6 +46,23 @@ unsigned hull_allocation_slots(const HullMesh& mesh, HullMaterial material);
 std::optional<HullSubmission> inspect_hull_submission(std::span<const std::uint8_t> memory,
                                                      std::uint32_t address);
 
+// The live cursor is shared with the game's original display-list allocator.
+std::optional<unsigned> active_hull_bank(std::span<const std::uint8_t> memory);
+std::optional<std::uint32_t> next_hull_arena(std::span<const std::uint8_t> memory, unsigned slots);
+std::optional<std::uint32_t> reserve_hull_arena(std::span<std::uint8_t> memory, unsigned slots,
+                                                std::uint32_t expected_address = 0);
+
+class HullGeometryRoutes {
+public:
+    static std::optional<HullGeometryRoutes> make(std::span<const std::uint8_t> memory,
+        std::uint32_t original, std::uint32_t staged, std::uint32_t empty_list);
+    std::optional<std::uint32_t> lookup(std::uint32_t geometry) const;
+
+private:
+    std::array<std::array<std::uint32_t, 2>, 48> routes_{};
+    unsigned count_ = 0;
+};
+
 int hull_arena_bank(std::uint32_t address);
 
 inline constexpr unsigned hull_descriptor_bytes = 16;

@@ -40,7 +40,15 @@ ignored = [
 func = "func_800AE184"
 before_vram = 0x800AE184
 text = """
-    { extern void btga_capture_model_draw(uint8_t *rdram, recomp_context *ctx); btga_capture_model_draw(rdram, ctx); }
+    { extern int btga_run_model_draw(uint8_t *rdram, recomp_context *ctx); if (btga_run_model_draw(rdram, ctx)) return; }
+"""
+
+# Redirect only the geometry fallback passed to the original prefix builder.
+[[patches.hook]]
+func = "func_8007B0E4"
+before_vram = 0x8007B0E4
+text = """
+    { extern int btga_run_hull_prefix(uint8_t *rdram, recomp_context *ctx); if (btga_run_hull_prefix(rdram, ctx)) return; }
 """
 
 # Scope replacement to the tank renderer, including its recursive draws.

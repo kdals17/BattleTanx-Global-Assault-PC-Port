@@ -12,6 +12,7 @@
 
 namespace {
 constexpr std::uint32_t hull_slot_address = 0x803A53A4;
+constexpr std::uint32_t arena_state = 0x80114510;
 constexpr std::uint32_t arena_base = 0x8017CEE0;
 constexpr unsigned arena_bank_size = 0x10000;
 constexpr unsigned geometry_offset = (4 + 6 + 10) * 4;
@@ -119,7 +120,10 @@ bool btga::is_hull_draw(std::span<const std::uint8_t> memory, std::uint32_t mode
 bool btga::neutral_hull_requested() {
     const char* path = std::getenv("BTGA_REPLACEMENT_HULL");
     const char* mode = std::getenv("BTGA_REPLACEMENT_MATERIAL");
-    return path && *path && (!mode || std::string_view{mode} != "inherited");
+    const char* control = std::getenv("BTGA_REPLACEMENT_CONTROL");
+    const std::string_view selected = control ? control : "";
+    return path && *path && selected != "descriptor" && selected != "relocated" &&
+           (!mode || std::string_view{mode} != "inherited");
 }
 
 btga::HullBounds btga::hull_bounds(const HullMesh& mesh) {
@@ -255,12 +259,105 @@ int btga::hull_arena_bank(std::uint32_t address) {
     return arena_range(address, 1) ? static_cast<int>((address - arena_base) / arena_bank_size) : -1;
 }
 
+std::optional<unsigned> btga::active_hull_bank(std::span<const std::uint8_t> memory) {
+    if (!range(memory, arena_state, 4)) return std::nullopt;
+    const auto bank = (word(memory, arena_state) >> 8) & 255U;
+    return bank < 3 ? std::optional{bank} : std::nullopt;
+}
+
+std::optional<std::uint32_t> btga::next_hull_arena(std::span<const std::uint8_t> memory, unsigned slots) {
+    const auto bank = active_hull_bank(memory);
+    if (!bank || !slots || slots > arena_bank_size / 8) return std::nullopt;
+    const auto state = word(memory, arena_state);
+    const unsigned cursor = state >> 16;
+    if (cursor > arena_bank_size / 8 - slots) return std::nullopt;
+    const auto address = arena_base + *bank * arena_bank_size + cursor * 8;
+    if (!in_arena(memory, address, slots * 8)) return std::nullopt;
+    return address;
+}
+
+std::optional<std::uint32_t> btga::reserve_hull_arena(std::span<std::uint8_t> memory, unsigned slots,
+                                                      std::uint32_t expected_address) {
+    const auto address = next_hull_arena(memory, slots);
+    if (!address || (expected_address && expected_address != *address)) return std::nullopt;
+    const auto state = word(memory, arena_state);
+    const unsigned cursor = state >> 16;
+    // D_80114510 is the high halfword in the word-swapped RDRAM word.
+    // D_80114512 and the adjoining byte are owned by the game.
+    const auto updated = ((cursor + slots) << 16) | (state & 0xFFFFU);
+    std::memcpy(memory.data() + (arena_state - 0x80000000U), &updated, sizeof(updated));
+    return address;
+}
+
+std::optional<btga::HullGeometryRoutes> btga::HullGeometryRoutes::make(
+    std::span<const std::uint8_t> memory, std::uint32_t original, std::uint32_t staged,
+    std::uint32_t empty_list) {
+    if (!range(memory, original, hull_descriptor_bytes) || !in_arena(memory, staged, hull_descriptor_bytes)) {
+        return std::nullopt;
+    }
+    const auto lod_count = word(memory, original + 12) >> 24;
+    const auto original_lods = word(memory, original), staged_lods = word(memory, staged);
+    if (!lod_count || lod_count > 3 || (word(memory, staged + 12) >> 24) != lod_count ||
+        !range(memory, original_lods, lod_count * 8) ||
+        !in_arena(memory, staged_lods, lod_count * 8) || !same_bank(staged, staged_lods)) {
+        return std::nullopt;
+    }
+    if (empty_list && (!in_arena(memory, empty_list, 8) || !same_bank(staged, empty_list) ||
+                       word(memory, empty_list) != 0xDF000000 || word(memory, empty_list + 4) != 0)) {
+        return std::nullopt;
+    }
+
+    HullGeometryRoutes result;
+    for (unsigned lod = 0; lod < lod_count; ++lod) {
+        const auto parts = word(memory, original_lods + lod * 8);
+        const auto count = word(memory, original_lods + lod * 8 + 4) >> 24;
+        const auto staged_parts = word(memory, staged_lods + lod * 8);
+        const auto staged_count = word(memory, staged_lods + lod * 8 + 4) >> 24;
+        // Part records use 4-byte alignment and a 12-byte stride in the
+        // authored staging layout. Only the RSP command lists need 8 bytes.
+        if (!count || count > 16 || staged_count != (empty_list ? 1U : count) ||
+            !range(memory, parts, count * 12) ||
+            !range(memory, staged_parts, staged_count * 12) ||
+            !arena_range(staged_parts, staged_count * 12) || !same_bank(staged, staged_parts)) {
+            return std::nullopt;
+        }
+        for (unsigned index = 0; index < count; ++index) {
+            const auto from = word(memory, parts + index * 12 + 8);
+            const auto to = empty_list && index ? empty_list : word(memory, staged_parts + index * 12 + 8);
+            if (!range(memory, from, 8) || !in_arena(memory, to, 8) || !same_bank(staged, to)) return std::nullopt;
+            if (const auto existing = result.lookup(from)) {
+                // A C pointer shared between first and later parts cannot be routed by address.
+                if (*existing != to) return std::nullopt;
+            } else {
+                result.routes_[result.count_++] = {from, to};
+            }
+        }
+    }
+    return result;
+}
+
+std::optional<std::uint32_t> btga::HullGeometryRoutes::lookup(std::uint32_t geometry) const {
+    for (unsigned index = 0; index < count_; ++index) {
+        if (routes_[index][0] == geometry) return routes_[index][1];
+    }
+    return std::nullopt;
+}
+
 bool btga::copy_hull_descriptor(std::span<std::uint8_t> memory, std::uint32_t address,
                                 std::uint32_t model) {
     if (!in_arena(memory, address, hull_descriptor_bytes) ||
         !range(memory, model, hull_descriptor_bytes) ||
-        arena_range(model, 1) || !range(memory, hull_slot_address, 4) ||
+        (model < arena_base + 3 * arena_bank_size && model + hull_descriptor_bytes > arena_base) ||
+        !range(memory, hull_slot_address, 4) ||
         word(memory, hull_slot_address) != model) return false;
+    const auto count = word(memory, model + 12) >> 24;
+    const auto lods = word(memory, model);
+    if (!count || count > 3 || !range(memory, lods, count * 8)) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto parts = word(memory, lods + i * 8);
+        const auto n = word(memory, lods + i * 8 + 4) >> 24;
+        if (!n || n > 16 || !range(memory, parts, n * 12)) return false;
+    }
     std::memcpy(memory.data() + (address - 0x80000000U),
                 memory.data() + (model - 0x80000000U), hull_descriptor_bytes);
     return true;

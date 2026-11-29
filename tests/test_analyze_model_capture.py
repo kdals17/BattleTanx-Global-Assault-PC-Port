@@ -53,6 +53,16 @@ class AnalyzeCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Queue sample limit"):
             queue_samples(['BTGA_QUEUE {"frame":1}'] * 13)
 
+    def test_header_only_capture_is_explicitly_empty(self):
+        report = analyze([self.header], self.manifest)
+        self.assertEqual(report["status"], "empty_capture")
+        self.assertEqual(report["draw_count"], 0)
+
+    def test_counts_late_geometry_route_without_descriptor_replacement(self):
+        draw = {**self.draw, "replacement_model": 0, "routed_arena": 0x8017CEE0}
+        report = analyze([self.header, json.dumps(draw)], self.manifest)
+        self.assertEqual(report["replacement_draw_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

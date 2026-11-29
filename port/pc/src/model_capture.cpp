@@ -204,6 +204,7 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
     output_ << "{\"type\":\"draw\",\"frame\":" << record.frame
             << ",\"model\":" << record.model << ",\"slot\":" << record.slot
             << ",\"replacement_model\":" << record.replacement_model
+            << ",\"routed_arena\":" << record.routed_arena
             << ",\"transform\":" << record.transform
             << ",\"lod_mode\":" << static_cast<unsigned>(record.lod_mode)
             << ",\"selected_lod\":" << static_cast<unsigned>(record.selected_lod)
@@ -243,7 +244,7 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
 void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
                               std::uint32_t object, std::uint32_t stack,
                               std::uint32_t render_flags, ModelCapture& capture, std::uint32_t frame,
-                              std::uint32_t replacement_model) {
+                              std::uint32_t replacement_model, std::uint32_t routed_arena) {
     if (!capture.enabled() || !rdram) return;
     if (!guest_range(model, 16) || !guest_range(object, 64) || !guest_range(stack, 0x28)) return;
     const std::uint32_t lods = guest_word(rdram, model);
@@ -275,6 +276,7 @@ void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
         record.frame = frame;
         record.model = model;
         record.replacement_model = replacement_model;
+        record.routed_arena = routed_arena;
         const auto low = guest_word(rdram, model + 4);
         const auto high = guest_word(rdram, model + 8);
         record.model_xz_bounds = {signed_half(low >> 16), signed_half(low),

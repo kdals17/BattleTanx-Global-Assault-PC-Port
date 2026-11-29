@@ -190,5 +190,66 @@ int main(int argc, char** argv) {
     require(matrix && (*matrix)[0] == 1.0 && (*matrix)[12] == -1.5 && (*matrix)[13] == 64.25,
             "fixed-point matrix decoded incorrectly");
     require(!btga::decode_hull_matrix(memory, matrix_addr + 2), "unaligned matrix accepted");
+    constexpr std::uint32_t arena_state = 0x80114510;
+    for (unsigned generation = 0; generation < 7; ++generation) {
+        const unsigned bank = generation % 3;
+        const auto bank_base = destination + 0x10000 * bank;
+        access(memory, arena_state, (bank << 8) | 0x5A);
+        require(btga::active_hull_bank(memory) == bank, "invalid bank lane decode");
+        require(btga::next_hull_arena(memory, 2) == bank_base &&
+                access(memory, arena_state) == ((bank << 8) | 0x5A),
+                "checking the free tail consumed slots");
+        require(!btga::reserve_hull_arena(memory, 2, bank_base + 8) &&
+                access(memory, arena_state) == ((bank << 8) | 0x5A),
+                "failed publication changed the cursor");
+        const auto desc = btga::reserve_hull_arena(memory, 2, bank_base);
+        require(desc == bank_base && btga::copy_hull_descriptor(memory, *desc, original),
+                "banked descriptor reservation failed");
+        const auto authored = btga::reserve_hull_arena(memory,
+            btga::hull_allocation_slots(*mesh, btga::HullMaterial::inherited) + 1);
+        require(authored == bank_base + 16 && btga::write_hull_model(memory, *authored, original, *mesh),
+                "authored allocation overlapped descriptor");
+        const auto authored_empty = *authored +
+            8 * btga::hull_allocation_slots(*mesh, btga::HullMaterial::inherited);
+        access(memory, authored_empty, 0xDF000000);
+        access(memory, authored_empty + 4, 0);
+        const auto routes = btga::HullGeometryRoutes::make(memory, original, *authored, authored_empty);
+        require(routes && routes->lookup(source_dl) && !routes->lookup(source_dl + 8),
+                "authored routing did not preserve unrelated draw pointers");
+        require(btga::is_hull_submission(memory, *routes->lookup(source_dl)),
+                "routed geometry is not a complete authored list");
+        require((access(memory, arena_state) & 0xFFFF) == ((bank << 8) | 0x5A),
+                "reservation overwrote the bank flags");
+        require(access(memory, original) == lods && access(memory, *desc) == lods,
+                "descriptor reservation changed original LOD data");
+    }
+    access(memory, arena_state, 0x1FFF025A);
+    require(!btga::reserve_hull_arena(memory, 2) && access(memory, arena_state) == 0x1FFF025A,
+            "failed allocation changed cursor or crossed bank");
+    require(btga::reserve_hull_arena(memory, 1) == destination + 0x2FFF8,
+            "last legal slot was rejected");
+    require(!btga::reserve_hull_arena(memory, 1), "full bank returned memory");
+    access(memory, arena_state, 0xFFFF005A);
+    require(!btga::reserve_hull_arena(memory, 1), "negative guest cursor accepted");
+    access(memory, arena_state, 0x0000035A);
+    require(!btga::reserve_hull_arena(memory, 1), "invalid bank accepted");
+
+    require(!btga::copy_hull_descriptor(memory, copy, original + 0x100), "non-slot descriptor copied");
+    access(memory, original, 0x807FFFFC);
+    require(!btga::copy_hull_descriptor(memory, copy, original), "truncated descriptor LOD table copied");
+    access(memory, original, lods);
+    const auto relocated_routes = btga::HullGeometryRoutes::make(memory, original, relocated_address, 0);
+    require(relocated_routes && relocated_routes->lookup(source_dl) == new_dl,
+            "relocated routes did not preserve source geometry selection");
+
+    constexpr std::uint32_t second_parts = 0x80306000;
+    access(memory, lods, second_parts);
+    access(memory, lods + 4, 0x02000000);
+    access(memory, second_parts + 8, source_dl);
+    access(memory, second_parts + 20, source_dl);
+    access(memory, destination + 0x500, 0xDF000000);
+    access(memory, destination + 0x504, 0);
+    require(!btga::HullGeometryRoutes::make(memory, original, destination, destination + 0x500),
+            "ambiguous shared geometry was routed");
     std::cout << "Hull adapter checks passed\n";
 }

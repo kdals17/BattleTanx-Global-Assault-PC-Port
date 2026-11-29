@@ -14,12 +14,12 @@ blender_command=(flatpak run org.blender.Blender)
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-007-runtime-geometry-isolation ]]; then
-            printf 'Switch to feature/mod-007-runtime-geometry-isolation before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-008-native-render-stability ]]; then
+            printf 'Switch to feature/mod-008-native-render-stability before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-007-runtime-geometry-isolation
-        git merge --ff-only origin/feature/mod-007-runtime-geometry-isolation
+        git fetch origin feature/mod-008-native-render-stability
+        git merge --ff-only origin/feature/mod-008-native-render-stability
         ;;
     extract)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
@@ -53,30 +53,62 @@ case "${1:-}" in
             --python "$repo_root/tools/calibrate_hull.py" -- "$repo_root/assets/demo/scout-01.glb" \
             --output "$diagnostics_root/scout-01-calibrated.hull"
         ;;
-    compare-hull|analyze-hull)
+    compare-hull|debug-hull|analyze-hull)
         mode="${2:-}"
+        capture="${3:-both}"
         case "$mode" in
             original|descriptor|relocated|inherited|neutral|box) ;;
             *) printf 'Expected one of original, descriptor, relocated, inherited, neutral, box.\n' >&2; exit 2 ;;
         esac
-        label="M1A1-mod007-$mode"
+        case "$capture" in
+            none|draw|queue|both) ;;
+            *) printf 'Expected capture profile none, draw, queue or both.\n' >&2; exit 2 ;;
+        esac
+        label="M1A1-mod008-$mode-$capture"
+        if [[ "$1" == debug-hull ]]; then label="$label-gdb"; fi
         log="$diagnostics_root/$label.log"
         if [[ "$1" == analyze-hull ]]; then
-            python3 tools/analyze_model_capture.py "$diagnostics_root/$label-capture.jsonl" \
+            if [[ "$capture" != draw && "$capture" != both ]]; then
+                printf 'This profile has no model capture. Inspect %s for queue records.\n' "$log" >&2
+                exit 2
+            fi
+            exec python3 tools/analyze_model_capture.py "$diagnostics_root/$label-capture.jsonl" \
                 "$private_root/models/M1A1/replacement-diagnostic.json" \
-                --submission-log "$log" --output "$diagnostics_root/$label-summary.json"
-            exit
+                --submission-log "$log" --mode "$mode" --output "$diagnostics_root/$label-summary.json"
         fi
         mkdir -p "$diagnostics_root"
+        previous=()
+        for result in "$log" "$diagnostics_root/$label-capture.jsonl" "$diagnostics_root/$label-summary.json"; do
+            if [[ -f "$result" ]]; then previous+=("$result"); fi
+        done
+        if (( ${#previous[@]} )); then
+            previous_dir="$(mktemp -d "$diagnostics_root/$label-previous.XXXXXX")"
+            mv -- "${previous[@]}" "$previous_dir/"
+        fi
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL
-        export BTGA_HULL_COMPARISON="$mode" BTGA_CAPTURE_LABEL="$label" BTGA_REPLACEMENT_DIAGNOSTICS=1
+        unset BTGA_MODEL_CAPTURE_PATH BTGA_REPLACEMENT_DIAGNOSTICS BTGA_QUEUE_CAPTURE BTGA_GDB_LAUNCH
+        export BTGA_HULL_COMPARISON="$mode" BTGA_CAPTURE_LABEL="$label"
+        case "$capture" in
+            queue|both) export BTGA_QUEUE_CAPTURE=1 ;;
+        esac
+        if [[ "$capture" != none ]]; then export BTGA_REPLACEMENT_DIAGNOSTICS=1; fi
+        if [[ "$1" == debug-hull ]]; then export BTGA_GDB_LAUNCH=1; fi
         case "$mode" in
             descriptor|relocated) export BTGA_REPLACEMENT_CONTROL="$mode" ;;
             inherited|neutral) export BTGA_REPLACEMENT_HULL="$repo_root/assets/demo/scout-wedge.hull"
                 export BTGA_REPLACEMENT_MATERIAL="$mode" ;;
             box) export BTGA_REPLACEMENT_HULL="$repo_root/assets/demo/diagnostic-box.hull" ;;
         esac
-        bash "$repo_root/tools/modernized_local.sh" capture-model M1A1 2>&1 | tee "$log"
+        launch=(bash "$repo_root/tools/modernized_local.sh" play)
+        if [[ "$capture" == draw || "$capture" == both ]]; then
+            launch=(bash "$repo_root/tools/modernized_local.sh" capture-model M1A1)
+        fi
+        # An explicit queue value takes precedence over the legacy diagnostics flag.
+        export BTGA_QUEUE_CAPTURE="${BTGA_QUEUE_CAPTURE:-0}"
+        status=0
+        "${launch[@]}" 2>&1 | tee "$log" || status=$?
+        printf 'Game exit status %d. Log: %s\n' "$status" "$log" | tee -a "$log"
+        exit "$status"
         ;;
     play-replacement|capture-replacement)
         mkdir -p "$diagnostics_root"
@@ -135,10 +167,13 @@ case "${1:-}" in
         "${blender_command[@]}" --background --python "$repo_root/tools/create_demo_tank.py" -- \
             --output "$project_root/independent-art/scout-01"
         ;;
-    build)
+    build|build-debug)
         if [[ ! -f port/pc/recomp/generated/btga.toml.sha256 ]] || \
            [[ "$(sha256sum port/pc/recomp/btga.toml | cut -d' ' -f1)" != "$(cat port/pc/recomp/generated/btga.toml.sha256)" ]]; then
             bash port/pc/recomp/prepare.sh
+        fi
+        if [[ "$1" == build-debug ]]; then
+            cmake -S port/pc -B build-pc-rt64 -DCMAKE_BUILD_TYPE=RelWithDebInfo
         fi
         cmake --build build-pc-rt64 --target btga_runtime_probe --parallel 4
         ;;
@@ -146,6 +181,15 @@ case "${1:-}" in
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -f "$mapping_path" || { printf 'Missing SDL2 mapping file: %s\n' "$mapping_path" >&2; exit 1; }
         export SDL_GAMECONTROLLERCONFIG_FILE="$mapping_path"
+        if [[ "${BTGA_GDB_LAUNCH:-0}" == 1 ]]; then
+            command -v gdb >/dev/null || { printf 'Install gdb in battletanx-build first.\n' >&2; exit 1; }
+            exec gdb -nx -batch --return-child-result \
+                -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
+                -ex 'set print thread-events off' -ex 'set print elements 16' \
+                -ex 'set pagination off' -ex 'set disable-randomization off' -ex run \
+                -ex 'python exec("if gdb.selected_inferior().threads():\n for cmd in (\"info threads\", \"bt 32\", \"info symbol $pc\", \"info line *$pc\"):\n  gdb.execute(cmd)")' \
+                --args ./build-pc-rt64/BattleTanxGA --play "$rom_path"
+        fi
         if command -v mangohud >/dev/null 2>&1; then
             exec mangohud ./build-pc-rt64/BattleTanxGA --play "$rom_path"
         fi
@@ -157,14 +201,15 @@ case "${1:-}" in
         cp -u assets/demo/scout-01.glb assets/demo/scout-01.png assets/demo/scout-01.json assets/demo/scout-wedge.hull assets/demo/diagnostic-box.hull "$archive_root/01-models/"
         cp -u docs/MOD-002-MODEL-PIPELINE.md docs/MOD-003-MODERNIZATION.md \
             docs/MOD-004-NATIVE-MODEL.md docs/MOD-005-GEOMETRY-ADAPTER.md \
-            docs/MOD-006-REPLACEMENT-STABILIZATION.md docs/MOD-007-RUNTIME-GEOMETRY.md "$archive_root/12-technical-research/"
+            docs/MOD-006-REPLACEMENT-STABILIZATION.md docs/MOD-007-RUNTIME-GEOMETRY.md \
+            docs/MOD-008-NATIVE-RENDER-STABILITY.md "$archive_root/12-technical-research/"
         cp -u tools/create_demo_tank.py tools/validate_visual_replacement.py \
             tools/preview_quality.py tools/calibrate_hull.py "$archive_root/12-technical-research/"
         cp -u docs/MOD-003-BROWSERTANX-REFERENCE.md "$archive_root/04-gameplay-mechanics/"
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|compare-hull MODE|analyze-hull MODE|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|play|archive}\n' "$0" >&2
+        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive}\n' "$0" >&2
         exit 2
         ;;
 esac
