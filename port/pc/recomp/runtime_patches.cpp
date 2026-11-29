@@ -118,14 +118,18 @@ float read_guest_float(std::uint8_t* rdram, std::uint32_t address) {
 
 std::atomic_uint32_t model_render_frame{0};
 thread_local bool inside_tank_draw = false;
-thread_local std::uint32_t cached_hull_frame = 0;
-thread_local const std::uint8_t* cached_hull_memory = nullptr;
-thread_local std::uint32_t cached_hull_source = 0;
-thread_local std::uint32_t cached_hull = 0;
-thread_local std::optional<unsigned> cached_hull_bank;
-thread_local std::optional<btga::HullGeometryRoutes> cached_routes;
+struct StagedComponent {
+    std::uint32_t frame = 0;
+    const std::uint8_t* memory = nullptr;
+    std::uint32_t model = 0;
+    std::uint32_t address = 0;
+    std::optional<unsigned> bank;
+    std::optional<btga::HullGeometryRoutes> routes;
+};
+thread_local std::array<StagedComponent, 4> staged_components;
 thread_local bool inside_model_draw = false;
-thread_local const btga::HullGeometryRoutes* active_routes = nullptr;
+thread_local const StagedComponent* active_component = nullptr;
+thread_local unsigned active_prefix_count = 1;
 
 gpr guest_pointer(std::uint32_t address) {
     return static_cast<gpr>(std::bit_cast<std::int32_t>(address));
@@ -154,8 +158,25 @@ const btga::HullMesh* replacement_hull() {
     return mesh ? &*mesh : nullptr;
 }
 
+const btga::VehicleMesh* replacement_vehicle() {
+    static const auto meshes = []() -> std::optional<btga::VehicleMesh> {
+        const auto* path = std::getenv("BTGA_REPLACEMENT_VEHICLE");
+        if (!path || !*path) return std::nullopt;
+        if (auto result = btga::load_vehicle_mesh(path)) return result;
+        std::fprintf(stderr, "BTGA_VEHICLE fallback: invalid or missing package\n");
+        return std::nullopt;
+    }();
+    return meshes ? &*meshes : nullptr;
+}
+
+unsigned vehicle_selection() {
+    static const auto mask = btga::vehicle_component_mask(std::getenv("BTGA_REPLACEMENT_COMPONENTS"));
+    return mask;
+}
+
 bool hull_enabled() {
-    return hull_control() != HullControl::none || replacement_hull() != nullptr;
+    return hull_control() != HullControl::none || replacement_hull() != nullptr ||
+           (replacement_vehicle() && vehicle_selection());
 }
 
 bool model_capture_enabled() {
@@ -177,6 +198,8 @@ bool queue_capture_enabled() {
 
 extern "C" int btga_run_tank_draw(std::uint8_t* rdram, recomp_context* ctx) {
     if (inside_tank_draw || !hull_enabled()) return 0;
+    if (replacement_vehicle() && !btga::healthy_m1a1({rdram, n64_rdram_size},
+                                                     static_cast<std::uint32_t>(ctx->r4))) return 0;
     inside_tank_draw = true;
     func_80092C38(rdram, ctx);
     inside_tank_draw = false;
@@ -209,18 +232,25 @@ extern "C" void btga_note_hull_matrix(recomp_context* ctx) {
 }
 
 extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* ctx) {
-    static std::atomic_uint remaining{12};
-    static std::atomic_uint32_t last_frame{0};
-    static std::atomic_uint32_t first_match{0};
-    if (!queue_capture_enabled() || remaining.load(std::memory_order_relaxed) == 0) return;
+    struct Samples {
+        std::atomic_uint remaining{12};
+        std::atomic_uint32_t last_frame{0};
+        std::atomic_uint32_t first_match{0};
+    };
+    static std::array<Samples, 4> samples;
+    if (!queue_capture_enabled()) return;
     const auto frame = model_render_frame.load(std::memory_order_relaxed);
-    auto previous = last_frame.load(std::memory_order_relaxed);
-    // A multiple of three samples the same rotating bank repeatedly.
-    if (previous && frame - previous < 301) return;
+    const bool vehicle = replacement_vehicle() != nullptr;
+    const auto sample_due = [frame](Samples& sample) {
+        const auto previous = sample.last_frame.load(std::memory_order_relaxed);
+        return sample.remaining.load(std::memory_order_relaxed) && (!previous || frame - previous >= 301);
+    };
+    if (vehicle ? std::none_of(samples.begin(), samples.end(), sample_due)
+                : !sample_due(samples[1])) return;
     const auto address = static_cast<std::uint32_t>(ctx->r4);
     const auto memory = std::span<const std::uint8_t>{rdram, n64_rdram_size};
     const auto control = hull_control();
-    const bool authored = control == HullControl::none && replacement_hull();
+    const bool authored = control == HullControl::none && (replacement_hull() || vehicle);
     const auto draw = authored ? btga::inspect_hull_submission(memory, address) : std::nullopt;
     const auto relocated = control == HullControl::relocated ?
         btga::relocated_hull_submission(memory, address) : std::nullopt;
@@ -228,6 +258,9 @@ extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* c
     const auto original = authored || control == HullControl::relocated ?
         std::nullopt : btga::original_hull_submission(memory, address);
     if (!draw && !relocated && !original) return;
+    auto& [remaining, last_frame, first_match] = samples[draw && vehicle ? draw->slot : 1];
+    if (!sample_due(samples[draw && vehicle ? draw->slot : 1])) return;
+    auto previous = last_frame.load(std::memory_order_relaxed);
     static const unsigned delay = btga::ModelCaptureConfig::from_environment().delay;
     auto first = first_match.load(std::memory_order_relaxed);
     if (!first && first_match.compare_exchange_strong(first, frame, std::memory_order_relaxed)) first = frame;
@@ -255,10 +288,10 @@ extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* c
     }
     if (draw) {
         const auto& [min, max] = draw->bounds;
-        std::fprintf(stderr, "BTGA_QUEUE {\"frame\":%u,\"bank\":%u,\"list\":%u,\"geometry\":%u,"
+        std::fprintf(stderr, "BTGA_QUEUE {\"frame\":%u,\"slot\":%u,\"bank\":%u,\"list\":%u,\"geometry\":%u,"
                              "\"vertices\":%u,\"vertex_count\":%u,\"triangles\":%u,"
                              "\"bounds\":[%d,%d,%d,%d,%d,%d],\"matrix_addr\":%u,\"queue_matrix\":%s}\n",
-                     frame, draw->bank, address, draw->geometry, draw->vertices, draw->vertex_count,
+                     frame, draw->slot, draw->bank, address, draw->geometry, draw->vertices, draw->vertex_count,
                      draw->triangle_count, min[0], min[1], min[2], max[0], max[1], max[2],
                      matrix ? queued_matrix : 0, matrix_text);
     } else if (relocated) {
@@ -273,31 +306,34 @@ extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* c
 }
 
 std::uint32_t prepare_hull(std::span<std::uint8_t> memory, std::uint32_t frame,
-                           std::uint32_t model) {
+                           std::uint32_t model, unsigned slot) {
+    auto& cached = staged_components[slot];
     const auto bank = btga::active_hull_bank(memory);
-    if (cached_hull_frame == frame && cached_hull_source == model &&
-        cached_hull_memory == memory.data() && cached_hull_bank == bank) return cached_hull;
+    if (cached.frame == frame && cached.model == model &&
+        cached.memory == memory.data() && cached.bank == bank) return cached.address;
 
-    cached_hull_frame = frame;
-    cached_hull_memory = memory.data();
-    cached_hull_source = model;
-    cached_hull_bank = bank;
-    cached_hull = 0;
-    cached_routes.reset();
+    cached.frame = frame;
+    cached.memory = memory.data();
+    cached.model = model;
+    cached.bank = bank;
+    cached.address = 0;
+    cached.routes.reset();
 
     const auto control = hull_control();
-    const auto* mesh = control == HullControl::none ? replacement_hull() : nullptr;
+    const auto* vehicle = replacement_vehicle();
+    const auto* mesh = control == HullControl::none ?
+        (vehicle ? &vehicle->meshes[slot] : replacement_hull()) : nullptr;
 #ifdef BTGA_HAS_RT64
     static const auto material = btga::neutral_hull_requested() ?
         btga::HullMaterial::neutral : btga::HullMaterial::inherited;
 #else
     constexpr auto material = btga::HullMaterial::inherited;
 #endif
-    const auto report_fallback = [frame](const char* reason) {
-        static thread_local unsigned reported = 0;
-        if (replacement_diagnostics() && reported < 4) {
-            ++reported;
-            std::fprintf(stderr, "BTGA_HULL fallback frame=%u reason=%s\n", frame, reason);
+    const auto report_fallback = [frame, slot](const char* reason) {
+        static thread_local std::array<unsigned, 4> reported{};
+        if (replacement_diagnostics() && reported[slot] < 4) {
+            ++reported[slot];
+            std::fprintf(stderr, "BTGA_HULL fallback frame=%u slot=%u reason=%s\n", frame, slot, reason);
         }
     };
     if (!bank) {
@@ -326,7 +362,7 @@ std::uint32_t prepare_hull(std::span<std::uint8_t> memory, std::uint32_t frame,
         return 0;
     }
     const bool written = relocation ? relocation->write(memory, *address) : mesh ?
-        btga::write_hull_model(memory, *address, model, *mesh, material) :
+        btga::write_hull_model(memory, *address, model, *mesh, material, slot) :
         btga::copy_hull_descriptor(memory, *address, model);
     if (!written) {
         report_fallback("descriptor_or_arena_layout");
@@ -338,32 +374,32 @@ std::uint32_t prepare_hull(std::span<std::uint8_t> memory, std::uint32_t frame,
             constexpr std::array<std::uint32_t, 2> end{0xDF000000, 0};
             std::memcpy(memory.data() + (empty_list - 0x80000000U), end.data(), sizeof(end));
         }
-        cached_routes = btga::HullGeometryRoutes::make(memory, model, *address, empty_list);
-        if (!cached_routes) {
+        cached.routes = btga::HullGeometryRoutes::make(memory, model, *address, empty_list);
+        if (!cached.routes) {
             report_fallback("unsupported_geometry_routing");
             return 0;
         }
     }
     if (!btga::reserve_hull_arena(memory, slots, *address)) {
-        cached_routes.reset();
+        cached.routes.reset();
         report_fallback("arena_changed_before_publish");
         return 0;
     }
-    cached_hull = *address;
-    return cached_hull;
+    cached.address = *address;
+    return cached.address;
 }
 
 extern "C" int btga_run_hull_prefix(std::uint8_t* rdram, recomp_context* ctx) {
-    if (!active_routes || static_cast<std::uint32_t>(ctx->r5) != 1) return 0;
-    const auto target = active_routes->lookup(static_cast<std::uint32_t>(ctx->r6));
-    if (!target || btga::active_hull_bank({rdram, n64_rdram_size}) != cached_hull_bank) return 0;
-    const auto* routes = active_routes;
+    if (!active_component || static_cast<std::uint32_t>(ctx->r5) != active_prefix_count) return 0;
+    const auto target = active_component->routes->lookup(static_cast<std::uint32_t>(ctx->r6));
+    if (!target || btga::active_hull_bank({rdram, n64_rdram_size}) != active_component->bank) return 0;
+    const auto* component = active_component;
     const auto source = ctx->r6;
-    active_routes = nullptr;
+    active_component = nullptr;
     ctx->r6 = guest_pointer(*target);
     func_8007B0E4(rdram, ctx);
     if (ctx->r6 == guest_pointer(*target)) ctx->r6 = source;
-    active_routes = routes;
+    active_component = component;
     return 1;
 }
 
@@ -375,8 +411,15 @@ extern "C" int btga_run_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
     const auto stack = static_cast<std::uint32_t>(ctx->r29);
     const auto flags = static_cast<std::uint32_t>(ctx->r7);
     auto memory = std::span<std::uint8_t>{rdram, n64_rdram_size};
-    const auto replacement = inside_tank_draw && btga::is_hull_draw(memory, model, object, stack, flags) ?
-        prepare_hull(memory, frame, model) : 0U;
+    std::optional<unsigned> slot;
+    if (inside_tank_draw) {
+        if (replacement_vehicle()) {
+            slot = btga::vehicle_draw_slot(memory, model, object, stack, flags, vehicle_selection());
+        } else if (btga::is_hull_draw(memory, model, object, stack, flags)) {
+            slot = 1;
+        }
+    }
+    const auto replacement = slot ? prepare_hull(memory, frame, model, *slot) : 0U;
     const bool descriptor = hull_control() == HullControl::descriptor;
     if (model_capture_enabled()) {
         static btga::ModelCapture capture{btga::ModelCaptureConfig::from_environment()};
@@ -391,9 +434,12 @@ extern "C" int btga_run_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
     const auto original_arg = ctx->r4;
     inside_model_draw = true;
     if (descriptor) ctx->r4 = guest_pointer(replacement);
-    else active_routes = &*cached_routes;
+    else {
+        active_component = &staged_components[*slot];
+        active_prefix_count = *slot < 2 ? 1U : 2U;
+    }
     func_800AE184(rdram, ctx);
-    active_routes = nullptr;
+    active_component = nullptr;
     inside_model_draw = false;
     if (descriptor && ctx->r4 == guest_pointer(replacement)) ctx->r4 = original_arg;
     return 1;

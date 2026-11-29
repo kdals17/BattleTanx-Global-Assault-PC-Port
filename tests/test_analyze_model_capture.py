@@ -63,6 +63,14 @@ class AnalyzeCaptureTests(unittest.TestCase):
         report = analyze([self.header, json.dumps(draw)], self.manifest)
         self.assertEqual(report["replacement_draw_count"], 1)
 
+    def test_vehicle_summary_separates_preparation_from_submission(self):
+        draw = {**self.draw, "slot": 2, "routed_arena": 0x8017CEE0}
+        captures = [self.header, json.dumps(draw)]
+        report = analyze(captures, self.manifest, [{"slot": 3, "geometry": 100}])
+        self.assertEqual(report["components"]["left_track"]["routes_prepared"], 1)
+        self.assertEqual(report["components"]["left_track"]["submissions_sampled"], 0)
+        self.assertEqual(report["components"]["right_track"]["submissions_sampled"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

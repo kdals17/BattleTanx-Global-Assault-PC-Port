@@ -109,7 +109,7 @@ btga::ModelCaptureConfig btga::ModelCaptureConfig::from_environment() {
     if (const char* mode = std::getenv("BTGA_HULL_COMPARISON")) {
         const std::string_view value{mode};
         if (value == "original" || value == "descriptor" || value == "relocated" ||
-            value == "inherited" || value == "neutral" || value == "box") config.mode = mode;
+            value == "inherited" || value == "neutral" || value == "box" || value == "vehicle") config.mode = mode;
     }
     config.max_records = bounded_environment_number("BTGA_MODEL_CAPTURE_MAX_RECORDS", 128, 256);
     config.max_frames = bounded_environment_number("BTGA_MODEL_CAPTURE_FRAMES", 1200, 1800);
@@ -301,7 +301,7 @@ void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
             record.first_part_a = guest_word(rdram, part_list);
             record.first_part_b = guest_word(rdram, part_list + 4);
             record.first_part_c = guest_word(rdram, part_list + 8);
-            if (slot == 1) sample_original_geometry(rdram, record);
+            if (slot < 4) sample_original_geometry(rdram, record);
         }
         for (unsigned index = 0; index < record.matrix.size(); ++index) {
             record.matrix[index] = guest_float(rdram, object + index * 4);

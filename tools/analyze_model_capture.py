@@ -37,11 +37,15 @@ def representative_draws(draws):
 
 def queue_samples(lines):
     samples = []
+    by_slot = Counter()
     for line in lines:
         if line.startswith("BTGA_QUEUE "):
-            if len(samples) == 12:
-                raise ValueError("Queue sample limit exceeded")
-            samples.append(json.loads(line.removeprefix("BTGA_QUEUE ")))
+            sample = json.loads(line.removeprefix("BTGA_QUEUE "))
+            slot = sample.get("slot", 1)
+            by_slot[slot] += 1
+            if slot not in range(4) or by_slot[slot] > 12:
+                raise ValueError("Queue sample limit exceeded or invalid slot")
+            samples.append(sample)
     return samples
 
 
@@ -91,9 +95,25 @@ def analyze(lines: list[str], manifest: dict, submissions=()) -> dict:
                   if draw["selected_lod"] == lod and draw.get("original_vertices_read")]
         if bounds:
             observed_bounds[lod] = sorted(set(bounds))[:4]
+    submissions = list(submissions)
+    components = {}
+    for slot, name in enumerate(("turret", "hull", "left_track", "right_track")):
+        items = [draw for draw in draws if draw["slot"] == slot]
+        queued = [sample for sample in submissions if sample.get("slot", 1) == slot and "geometry" in sample]
+        components[name] = {
+            "draws_observed": len(items),
+            "routes_prepared": sum(bool(d.get("routed_arena") or d.get("replacement_model")) for d in items),
+            "submissions_sampled": len(queued),
+            "lod_counts": dict(Counter(d["selected_lod"] for d in items)),
+            "original_bounds": sorted({tuple(d["original_vertex_bounds"]) for d in items
+                                       if d.get("original_vertices_read")})[:4],
+            "submission_samples": queued,
+            "draw_samples": representative_draws(items) if header.get("mode") == "vehicle" else [],
+        }
     return {
         "model": manifest["model"],
         "mode": header.get("mode", "unspecified"),
+        "components": components,
         "status": "captured" if draws else "empty_capture",
         "draw_count": len(draws),
         "replacement_draw_count": sum(bool(draw.get("replacement_model") or draw.get("routed_arena")) for draw in draws),

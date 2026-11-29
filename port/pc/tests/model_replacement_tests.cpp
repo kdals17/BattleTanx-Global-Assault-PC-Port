@@ -23,7 +23,7 @@ std::uint32_t access(std::vector<std::uint8_t>& memory, std::uint32_t guest,
 } // namespace
 
 int main(int argc, char** argv) {
-    require(argc == 3, "expected wedge and box asset arguments");
+    require(argc == 5, "expected wedge, box and two vehicle packages");
     const auto box = btga::load_hull_mesh(argv[2]);
     require(box && box->vertex_count == 8 && box->triangle_count == 12, "invalid diagnostic box");
     const auto box_bounds = btga::hull_bounds(*box);
@@ -251,5 +251,57 @@ int main(int argc, char** argv) {
     access(memory, destination + 0x504, 0);
     require(!btga::HullGeometryRoutes::make(memory, original, destination, destination + 0x500),
             "ambiguous shared geometry was routed");
+    const auto scout = btga::load_vehicle_mesh(argv[3]);
+    require(scout && btga::load_vehicle_mesh(argv[4]), "generated package is invalid");
+    require(!btga::load_vehicle_mesh(std::filesystem::path(argv[3]) / "missing"), "missing package loaded");
+    require(btga::vehicle_component_mask(nullptr) == 15 && btga::vehicle_component_mask("tracks") == 12 &&
+            btga::vehicle_component_mask("turret") == 1 && btga::vehicle_component_mask("invalid") == 0,
+            "incorrect component mask");
+    const auto turret = btga::hull_bounds(scout->meshes[0]);
+    const auto left = btga::hull_bounds(scout->meshes[2]);
+    const auto right = btga::hull_bounds(scout->meshes[3]);
+    require(turret.minimum[1] == 26 && turret.maximum[2] == 84, "turret assembly is miscalibrated");
+    require(left.minimum[0] > 0 && right.maximum[0] < 0 && left.minimum[1] == right.minimum[1],
+            "track placement is incorrect");
+
+    constexpr std::uint32_t tank = 0x80308000;
+    access(memory, tank + 0x1D4, 100);
+    access(memory, tank + 0x1D8, 51);
+    require(btga::healthy_m1a1(memory, tank), "healthy tank rejected");
+    access(memory, tank + 0x1D8, 50);
+    require(!btga::healthy_m1a1(memory, tank), "damaged tank accepted");
+    access(memory, tank + 0x1D8, 100);
+    access(memory, tank + 0x98, 1);
+    require(!btga::healthy_m1a1(memory, tank), "unrelated vehicle accepted");
+    access(memory, 0x80114510, 0);
+    for (unsigned slot = 0; slot < 4; ++slot) {
+        const auto source = tank + 0x200 + 16 * slot;
+        access(memory, 0x803A53A0 + 4 * slot, source);
+        access(memory, source, lods);
+        access(memory, source + 12, 0x03000000);
+        const auto prefix = slot < 2 ? 1U : 2U;
+        access(memory, stack + 0x1C, prefix);
+        require(btga::vehicle_draw_slot(memory, source, object, stack, 0, 15) == slot,
+                "incorrect healthy slot selected");
+        require(!btga::vehicle_draw_slot(memory, source, object, stack, 0, 15 ^ (1U << slot)),
+                "disabled slot selected");
+        const auto allocation = btga::reserve_hull_arena(memory,
+            btga::hull_allocation_slots(scout->meshes[slot], btga::HullMaterial::neutral));
+        require(allocation && btga::write_hull_model(memory, *allocation, source, scout->meshes[slot],
+                    btga::HullMaterial::neutral, slot), "component encoding failed");
+        const auto component_lods = access(memory, *allocation);
+        const auto component_parts = access(memory, component_lods);
+        const auto component_geo = access(memory, component_parts + 8);
+        const auto prefix_address = btga::reserve_hull_arena(memory, prefix + 1);
+        require(prefix_address.has_value(), "component prefix allocation failed");
+        access(memory, *prefix_address, 0xFB000000);
+        if (prefix == 2) access(memory, *prefix_address + 8, 0xF2000000);
+        access(memory, *prefix_address + prefix * 8, 0xDE010000);
+        access(memory, *prefix_address + prefix * 8 + 4, component_geo);
+        const auto submission = btga::inspect_hull_submission(memory, *prefix_address);
+        require(submission && submission->slot == slot &&
+                submission->vertex_count == scout->meshes[slot].vertex_count,
+                "component identity was lost in the render prefix");
+    }
     std::cout << "Hull adapter checks passed\n";
 }

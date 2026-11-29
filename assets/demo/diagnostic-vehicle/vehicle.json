@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "target": "healthy M1A1",
+  "source": "diagnostic",
+  "axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X"
+  },
+  "turret_pivot": [
+    0,
+    0,
+    0
+  ],
+  "barrel_parent": "turret",
+  "components": {
+    "hull": {
+      "bounds": [
+        [
+          -23,
+          4,
+          -61
+        ],
+        [
+          23,
+          27,
+          60
+        ]
+      ],
+      "vertices": 8,
+      "triangles": 12,
+      "slot": 1,
+      "mesh": "hull.hull",
+      "source_nodes": [
+        "hull"
+      ]
+    },
+    "turret": {
+      "bounds": [
+        [
+          -16,
+          26,
+          -21
+        ],
+        [
+          16,
+          42,
+          80
+        ]
+      ],
+      "vertices": 16,
+      "triangles": 24,
+      "slot": 0,
+      "mesh": "turret.hull",
+      "source_nodes": [
+        "turret"
+      ]
+    },
+    "left_track": {
+      "bounds": [
+        [
+          20,
+          0,
+          -69
+        ],
+        [
+          32,
+          14,
+          65
+        ]
+      ],
+      "vertices": 8,
+      "triangles": 12,
+      "slot": 2,
+      "mesh": "left_track.hull",
+      "source_nodes": [
+        "left_track"
+      ]
+    },
+    "right_track": {
+      "bounds": [
+        [
+          -32,
+          0,
+          -69
+        ],
+        [
+          -20,
+          14,
+          65
+        ]
+      ],
+      "vertices": 8,
+      "triangles": 12,
+      "slot": 3,
+      "mesh": "right_track.hull",
+      "source_nodes": [
+        "right_track"
+      ]
+    }
+  }
+}

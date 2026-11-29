@@ -22,6 +22,15 @@ struct HullMesh {
 std::optional<HullMesh> read_hull_mesh(std::istream& input);
 std::optional<HullMesh> load_hull_mesh(const std::filesystem::path& path);
 
+// Indexed by the healthy M1A1 model slot.
+inline constexpr std::array<const char*, 4> vehicle_components{"turret", "hull", "left_track", "right_track"};
+struct VehicleMesh { std::array<HullMesh, 4> meshes; };
+std::optional<VehicleMesh> load_vehicle_mesh(const std::filesystem::path& directory);
+unsigned vehicle_component_mask(const char* selection);
+bool healthy_m1a1(std::span<const std::uint8_t> memory, std::uint32_t tank);
+std::optional<unsigned> vehicle_draw_slot(std::span<const std::uint8_t> memory, std::uint32_t model,
+    std::uint32_t object, std::uint32_t stack, std::uint32_t flags, unsigned selection);
+
 enum class HullMaterial { inherited, neutral };
 
 inline constexpr std::uint8_t hull_rt64_opcode = 0x64;
@@ -39,6 +48,7 @@ struct HullSubmission {
     unsigned triangle_count = 0;
     unsigned bank = 0;
     HullBounds bounds;
+    unsigned slot = 1;
 };
 
 HullBounds hull_bounds(const HullMesh& mesh);
@@ -94,7 +104,7 @@ bool is_hull_draw(std::span<const std::uint8_t> memory, std::uint32_t model,
                   std::uint32_t object, std::uint32_t stack, std::uint32_t flags);
 bool write_hull_model(std::span<std::uint8_t> memory, std::uint32_t address,
                       std::uint32_t model, const HullMesh& mesh,
-                      HullMaterial material = HullMaterial::inherited);
+                      HullMaterial material = HullMaterial::inherited, unsigned slot = 1);
 bool is_hull_submission(std::span<const std::uint8_t> memory, std::uint32_t address);
 
 } // namespace btga

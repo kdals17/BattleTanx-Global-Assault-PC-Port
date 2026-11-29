@@ -14,12 +14,12 @@ blender_command=(flatpak run org.blender.Blender)
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-008-native-render-stability ]]; then
-            printf 'Switch to feature/mod-008-native-render-stability before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-009-complete-vehicle-replacement ]]; then
+            printf 'Switch to feature/mod-009-complete-vehicle-replacement before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-008-native-render-stability
-        git merge --ff-only origin/feature/mod-008-native-render-stability
+        git fetch origin feature/mod-009-complete-vehicle-replacement
+        git merge --ff-only origin/feature/mod-009-complete-vehicle-replacement
         ;;
     extract)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
@@ -53,6 +53,58 @@ case "${1:-}" in
             --python "$repo_root/tools/calibrate_hull.py" -- "$repo_root/assets/demo/scout-01.glb" \
             --output "$diagnostics_root/scout-01-calibrated.hull"
         ;;
+    convert-scout-vehicle)
+        "${blender_command[@]}" --background --python-exit-code 1 \
+            --python "$repo_root/tools/convert_scout_vehicle.py" -- --glb "$repo_root/assets/demo/scout-01.glb" \
+            --output "${2:-$project_root/independent-art/scout-vehicle}"
+        ;;
+    validate-vehicle)
+        exec ./build-pc-rt64/BattleTanxGA --validate-vehicle "${2:-assets/demo/scout-vehicle}"
+        ;;
+    play-vehicle|capture-vehicle|analyze-vehicle)
+        artwork="${2:-scout}"
+        selection="${3:-all}"
+        case "$artwork" in
+            scout|diagnostic) ;;
+            *) printf 'Expected scout or diagnostic\n' >&2; exit 2 ;;
+        esac
+        case "$selection" in
+            all|hull|turret|tracks|left_track|right_track) ;;
+            *) printf 'Expected all, hull, turret, tracks, left_track or right_track\n' >&2; exit 2 ;;
+        esac
+        label="M1A1-mod009-$artwork-$selection"
+        if [[ "$1" == analyze-vehicle ]]; then
+            exec python3 tools/analyze_model_capture.py "$diagnostics_root/$label-capture.jsonl" \
+                "$private_root/models/M1A1/replacement-diagnostic.json" \
+                --submission-log "$diagnostics_root/$label-capture.log" --mode vehicle \
+                --output "$diagnostics_root/$label-summary.json"
+        fi
+        mkdir -p "$diagnostics_root"
+        unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_CONTROL BTGA_REPLACEMENT_MATERIAL BTGA_MODEL_CAPTURE_PATH
+        export BTGA_REPLACEMENT_VEHICLE="$repo_root/assets/demo/$artwork-vehicle"
+        export BTGA_REPLACEMENT_COMPONENTS="$selection" BTGA_HULL_COMPARISON=vehicle BTGA_CAPTURE_LABEL="$label"
+        export BTGA_QUEUE_CAPTURE=0 BTGA_REPLACEMENT_DIAGNOSTICS=0
+        launch=(bash "$repo_root/tools/modernized_local.sh" play)
+        log="$diagnostics_root/$label-play.log"
+        if [[ "$1" == capture-vehicle ]]; then
+            export BTGA_QUEUE_CAPTURE=1 BTGA_REPLACEMENT_DIAGNOSTICS=1
+            launch=(bash "$repo_root/tools/modernized_local.sh" capture-model M1A1)
+            log="$diagnostics_root/$label-capture.log"
+            previous=()
+            for result in "$log" "$diagnostics_root/$label-capture.jsonl" "$diagnostics_root/$label-summary.json"; do
+                if [[ -f "$result" ]]; then previous+=("$result"); fi
+            done
+            if (( ${#previous[@]} )); then
+                backup="$(mktemp -d "$diagnostics_root/$label-previous.XXXXXX")"
+                mv -- "${previous[@]}" "$backup/"
+            fi
+        fi
+        status=0
+        "${launch[@]}" 2>&1 | tee "$log" || status=$?
+        printf 'Process exit status %d. Record gameplay and visual results separately. Log: %s\n' \
+            "$status" "$log" | tee -a "$log"
+        exit "$status"
+        ;;
     compare-hull|debug-hull|analyze-hull)
         mode="${2:-}"
         capture="${3:-both}"
@@ -85,7 +137,7 @@ case "${1:-}" in
             previous_dir="$(mktemp -d "$diagnostics_root/$label-previous.XXXXXX")"
             mv -- "${previous[@]}" "$previous_dir/"
         fi
-        unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL
+        unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS
         unset BTGA_MODEL_CAPTURE_PATH BTGA_REPLACEMENT_DIAGNOSTICS BTGA_QUEUE_CAPTURE BTGA_GDB_LAUNCH
         export BTGA_HULL_COMPARISON="$mode" BTGA_CAPTURE_LABEL="$label"
         case "$capture" in
@@ -111,6 +163,7 @@ case "${1:-}" in
         exit "$status"
         ;;
     play-replacement|capture-replacement)
+        unset BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS
         mkdir -p "$diagnostics_root"
         export BTGA_REPLACEMENT_HULL="${2:-$repo_root/assets/demo/scout-wedge.hull}"
         if [[ "$1" == capture-replacement ]]; then
@@ -198,18 +251,19 @@ case "${1:-}" in
     archive)
         mkdir -p "$archive_root/01-models" "$archive_root/04-gameplay-mechanics" \
             "$archive_root/12-technical-research" "$archive_root/13-handoff-documents"
+        cp -Ru assets/demo/scout-vehicle assets/demo/diagnostic-vehicle "$archive_root/01-models/"
         cp -u assets/demo/scout-01.glb assets/demo/scout-01.png assets/demo/scout-01.json assets/demo/scout-wedge.hull assets/demo/diagnostic-box.hull "$archive_root/01-models/"
         cp -u docs/MOD-002-MODEL-PIPELINE.md docs/MOD-003-MODERNIZATION.md \
             docs/MOD-004-NATIVE-MODEL.md docs/MOD-005-GEOMETRY-ADAPTER.md \
             docs/MOD-006-REPLACEMENT-STABILIZATION.md docs/MOD-007-RUNTIME-GEOMETRY.md \
-            docs/MOD-008-NATIVE-RENDER-STABILITY.md "$archive_root/12-technical-research/"
+            docs/MOD-008-NATIVE-RENDER-STABILITY.md docs/MOD-009-COMPLETE-VEHICLE.md "$archive_root/12-technical-research/"
         cp -u tools/create_demo_tank.py tools/validate_visual_replacement.py \
-            tools/preview_quality.py tools/calibrate_hull.py "$archive_root/12-technical-research/"
+            tools/preview_quality.py tools/calibrate_hull.py tools/convert_scout_vehicle.py "$archive_root/12-technical-research/"
         cp -u docs/MOD-003-BROWSERTANX-REFERENCE.md "$archive_root/04-gameplay-mechanics/"
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive}\n' "$0" >&2
+        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive}\n' "$0" >&2
         exit 2
         ;;
 esac

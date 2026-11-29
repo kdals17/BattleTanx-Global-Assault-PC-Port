@@ -892,6 +892,22 @@ void patch_screen_edge_scissors(std::uint8_t*, recomp_context*) {
 }
 
 int runtime_main(int argc, char** argv) {
+    if (argc == 3 && std::string_view{argv[1]} == "--validate-vehicle") {
+        const auto vehicle = btga::load_vehicle_mesh(argv[2]);
+        if (!vehicle) {
+            std::cerr << "Invalid or incomplete vehicle package: " << argv[2] << '\n';
+            return 1;
+        }
+        for (unsigned slot = 0; slot < vehicle->meshes.size(); ++slot) {
+            const auto& mesh = vehicle->meshes[slot];
+            const auto [minimum, maximum] = btga::hull_bounds(mesh);
+            std::cout << btga::vehicle_components[slot] << " slot " << slot << ": "
+                      << mesh.vertex_count << " vertices, " << mesh.triangle_count << " triangles, ["
+                      << minimum[0] << ',' << minimum[1] << ',' << minimum[2] << "] to ["
+                      << maximum[0] << ',' << maximum[1] << ',' << maximum[2] << "]\n";
+        }
+        return 0;
+    }
     if (argc == 3 && std::string_view{argv[1]} == "--validate-hull") {
         const auto mesh = btga::load_hull_mesh(argv[2]);
         if (!mesh) {

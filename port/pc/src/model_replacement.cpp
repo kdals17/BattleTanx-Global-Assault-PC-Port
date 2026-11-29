@@ -107,6 +107,56 @@ std::optional<btga::HullMesh> btga::load_hull_mesh(const std::filesystem::path& 
     return read_hull_mesh(input);
 }
 
+std::optional<btga::VehicleMesh> btga::load_vehicle_mesh(const std::filesystem::path& directory) {
+    std::ifstream manifest(directory / "vehicle.txt", std::ios::binary | std::ios::ate);
+    if (!manifest || manifest.tellg() != 15) return std::nullopt;
+    manifest.seekg(0);
+    std::string header;
+    if (!std::getline(manifest, header) || header != "BTGA-VEHICLE 1") return std::nullopt;
+    VehicleMesh vehicle;
+    for (unsigned slot = 0; slot < vehicle_components.size(); ++slot) {
+        const auto mesh = load_hull_mesh(directory / (std::string(vehicle_components[slot]) + ".hull"));
+        if (!mesh) return std::nullopt;
+        vehicle.meshes[slot] = *mesh;
+    }
+    return vehicle;
+}
+
+unsigned btga::vehicle_component_mask(const char* selection) {
+    const std::string_view value = selection ? selection : "all";
+    if (value == "all") return 15;
+    if (value == "tracks") return 12;
+    for (unsigned slot = 0; slot < vehicle_components.size(); ++slot) {
+        if (value == vehicle_components[slot]) return 1U << slot;
+    }
+    return 0;
+}
+
+bool btga::healthy_m1a1(std::span<const std::uint8_t> memory, std::uint32_t tank) {
+    if (!range(memory, tank, 0x1DC) || word(memory, tank + 0x98) != 0) return false;
+    const auto maximum = std::bit_cast<std::int32_t>(word(memory, tank + 0x1D4));
+    const auto health = std::bit_cast<std::int32_t>(word(memory, tank + 0x1D8));
+    return maximum > 0 && health > maximum / 2;
+}
+
+std::optional<unsigned> btga::vehicle_draw_slot(std::span<const std::uint8_t> memory,
+    std::uint32_t model, std::uint32_t object, std::uint32_t stack, std::uint32_t flags, unsigned selection) {
+    constexpr auto table = hull_slot_address - 4;
+    if (flags || !range(memory, table, 16) || !range(memory, model, 16) ||
+        !range(memory, object, 68) || !range(memory, stack, 40) ||
+        word(memory, stack + 0x10) || !(word(memory, stack + 0x14) & 15U) ||
+        word(memory, stack + 0x20) || word(memory, stack + 0x24)) return std::nullopt;
+    std::optional<unsigned> match;
+    for (unsigned slot = 0; slot < vehicle_components.size(); ++slot) {
+        if (word(memory, table + 4 * slot) != model) continue;
+        if (match) return std::nullopt;
+        match = slot;
+    }
+    if (!match || !(selection & (1U << *match)) ||
+        word(memory, stack + 0x1C) != (*match < 2 ? 1U : 2U)) return std::nullopt;
+    return match;
+}
+
 bool btga::is_hull_draw(std::span<const std::uint8_t> memory, std::uint32_t model,
                        std::uint32_t object, std::uint32_t stack, std::uint32_t flags) {
     return flags == 0 && range(memory, hull_slot_address, 4) &&
@@ -122,7 +172,8 @@ bool btga::neutral_hull_requested() {
     const char* mode = std::getenv("BTGA_REPLACEMENT_MATERIAL");
     const char* control = std::getenv("BTGA_REPLACEMENT_CONTROL");
     const std::string_view selected = control ? control : "";
-    return path && *path && selected != "descriptor" && selected != "relocated" &&
+    const char* vehicle = std::getenv("BTGA_REPLACEMENT_VEHICLE");
+    return ((path && *path) || (vehicle && *vehicle)) && selected != "descriptor" && selected != "relocated" &&
            (!mode || std::string_view{mode} != "inherited");
 }
 
@@ -145,8 +196,8 @@ unsigned btga::hull_allocation_slots(const HullMesh& mesh, HullMaterial material
 }
 
 bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t address,
-                           std::uint32_t model, const HullMesh& mesh, HullMaterial material) {
-    if (!valid_mesh(mesh)) return false;
+                           std::uint32_t model, const HullMesh& mesh, HullMaterial material, unsigned slot) {
+    if (slot >= vehicle_components.size() || !valid_mesh(mesh)) return false;
     const auto bytes = hull_allocation_slots(mesh, material) * 8;
     if ((address & 7U) || !arena_range(address, bytes) ||
         !range(memory, address, bytes) || !range(memory, model, 16)) return false;
@@ -190,7 +241,7 @@ bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t addres
         store(command_address + 4, w1);
         command_address += 8;
     };
-    emit(0, marker);
+    emit(0, slot == 1 ? marker : 0x53303900U + slot);
     const bool neutral = material == HullMaterial::neutral;
     if (neutral) {
         for (auto [w0, w1] : neutral_start) emit(w0, w1);
@@ -234,7 +285,8 @@ bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t addres
             ny = 1.0;
         }
         if (neutral) {
-            const unsigned gray = 130 + unsigned(std::lround(94 * std::max(0.0, ny)));
+            constexpr std::array<unsigned, 4> base_shade{150, 130, 95, 95};
+            const unsigned gray = base_shade[slot] + unsigned(std::lround(94 * std::max(0.0, ny)));
             store(vertex + 12, (gray << 24) | (gray << 16) | (gray << 8) | 255);
         } else {
             const auto component = [](double n) { return unsigned(std::uint8_t(std::lround(127 * n))); };
@@ -368,8 +420,11 @@ constexpr std::uint32_t relocated_marker = 0x4D303037;
 constexpr unsigned max_relocated_words = 8192;
 
 std::uint32_t unwrap_hull_list(std::span<const std::uint8_t> memory, std::uint32_t address) {
-    if (in_arena(memory, address, 16) && word(memory, address + 8) == 0xDE010000) {
-        return word(memory, address + 12);
+    for (const unsigned prefix : {1U, 2U}) {
+        if (in_arena(memory, address, (prefix + 1) * 8) &&
+            word(memory, address + prefix * 8) == 0xDE010000) {
+            return word(memory, address + prefix * 8 + 4);
+        }
     }
     return address;
 }
@@ -532,9 +587,12 @@ std::optional<btga::HullSubmission> btga::inspect_hull_submission(
     std::span<const std::uint8_t> memory, std::uint32_t address) {
     if (!in_arena(memory, address, 16)) return std::nullopt;
     const auto entry = address;
-    if (word(memory, address + 8) == 0xDE010000) address = word(memory, address + 12);
+    address = unwrap_hull_list(memory, address);
     if (!in_arena(memory, address, 16) || !same_bank(entry, address) ||
-        word(memory, address) != 0 || word(memory, address + 4) != marker) return std::nullopt;
+        word(memory, address) != 0) return std::nullopt;
+    const auto tag = word(memory, address + 4);
+    const auto slot = tag == marker ? 1U : tag - 0x53303900U;
+    if (slot >= vehicle_components.size()) return std::nullopt;
 
     auto cursor = address + 8;
     const bool neutral = word(memory, cursor) == rt64(0x29);
@@ -574,7 +632,7 @@ std::optional<btga::HullSubmission> btga::inspect_hull_submission(
         decoded.vertices[i] = {signed_half(xy >> 16), signed_half(xy), signed_half(zf >> 16)};
     }
     return HullSubmission{address, vertices, count, triangles,
-                          (address - arena_base) / arena_bank_size, hull_bounds(decoded)};
+                          (address - arena_base) / arena_bank_size, hull_bounds(decoded), slot};
 }
 
 bool btga::is_hull_submission(std::span<const std::uint8_t> memory, std::uint32_t address) {
