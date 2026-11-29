@@ -289,10 +289,10 @@ extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* c
     if (draw) {
         const auto& [min, max] = draw->bounds;
         std::fprintf(stderr, "BTGA_QUEUE {\"frame\":%u,\"slot\":%u,\"bank\":%u,\"list\":%u,\"geometry\":%u,"
-                             "\"vertices\":%u,\"vertex_count\":%u,\"triangles\":%u,"
+                             "\"vertices\":%u,\"vertex_count\":%u,\"triangles\":%u,\"batches\":%u,\"arena_bytes\":%u,"
                              "\"bounds\":[%d,%d,%d,%d,%d,%d],\"matrix_addr\":%u,\"queue_matrix\":%s}\n",
                      frame, draw->slot, draw->bank, address, draw->geometry, draw->vertices, draw->vertex_count,
-                     draw->triangle_count, min[0], min[1], min[2], max[0], max[1], max[2],
+                     draw->triangle_count, draw->batch_count, draw->arena_bytes, min[0], min[1], min[2], max[0], max[1], max[2],
                      matrix ? queued_matrix : 0, matrix_text);
     } else if (relocated) {
         std::fprintf(stderr, "BTGA_QUEUE {\"frame\":%u,\"bank\":%d,\"list\":%u,\"relocated_geometry\":%u,"

@@ -23,7 +23,7 @@ std::uint32_t access(std::vector<std::uint8_t>& memory, std::uint32_t guest,
 } // namespace
 
 int main(int argc, char** argv) {
-    require(argc == 5, "expected wedge, box and two vehicle packages");
+    require(argc == 7, "expected legacy assets and both V2 profiles");
     const auto box = btga::load_hull_mesh(argv[2]);
     require(box && box->vertex_count == 8 && box->triangle_count == 12, "invalid diagnostic box");
     const auto box_bounds = btga::hull_bounds(*box);
@@ -303,5 +303,52 @@ int main(int argc, char** argv) {
                 submission->vertex_count == scout->meshes[slot].vertex_count,
                 "component identity was lost in the render prefix");
     }
+    const auto standard = btga::load_vehicle_mesh(argv[5]);
+    const auto enhanced = btga::load_vehicle_mesh(argv[6]);
+    require(standard && enhanced, "invalid production package");
+    for (const auto* vehicle : {&*standard, &*enhanced}) {
+        access(memory, 0x80114510, 0x00000200);
+        unsigned slots_used = 0;
+        for (unsigned slot = 0; slot < vehicle->meshes.size(); ++slot) {
+            const auto& detail = vehicle->meshes[slot];
+            require(detail.colored && btga::hull_batch_count(detail) > 1, "multi-batch color path not exercised");
+            const auto slots = btga::hull_allocation_slots(detail, btga::HullMaterial::neutral);
+            const auto address = btga::reserve_hull_arena(memory, slots);
+            const auto src = tank + 0x200 + slot * 16;
+            require(address == destination + 0x20000 + slots_used * 8 &&
+                    btga::write_hull_model(memory, *address, src, detail,
+                                           btga::HullMaterial::neutral, slot),
+                    "could not stage production mesh");
+            slots_used += slots;
+            const auto staged_part = access(memory, access(memory, *address));
+            const auto geometry_address = access(memory, staged_part + 8);
+            const auto checked = btga::inspect_hull_submission(memory, geometry_address);
+            require(checked && checked->batch_count == btga::hull_batch_count(detail) &&
+                    checked->triangle_count == detail.triangle_count &&
+                    checked->bounds.minimum == btga::hull_bounds(detail).minimum &&
+                    checked->bounds.maximum == btga::hull_bounds(detail).maximum, "decoded mesh differs");
+            unsigned index = 0;
+            std::uint32_t vertex_address = 0;
+            for (auto dl = geometry_address + 8; dl < checked->vertices; dl += 8) {
+                const auto command = access(memory, dl);
+                if ((command >> 24) == 1) vertex_address = access(memory, dl + 4);
+                if ((command >> 24) != 5) continue;
+                const std::array<unsigned, 3> face{(command >> 17) & 127,
+                                                   (command >> 9) & 127, (command >> 1) & 127};
+                for (unsigned corner = 0; corner < 3; ++corner) {
+                    const auto at = vertex_address + 16 * face[corner];
+                    require(std::array{guest_half(at), guest_half(at + 2), guest_half(at + 4)} ==
+                            detail.vertices[detail.triangles[index][corner]], "batch remap changed authored winding");
+                }
+                ++index;
+            }
+            require(index == detail.triangle_count, "batch decoder lost triangles");
+        }
+        require(slots_used < 4096, "production packages exceed total arena budget");
+    }
+    std::istringstream oversized("BTGA-MESH 2 257 1");
+    require(!btga::read_hull_mesh(oversized), "oversized production mesh accepted");
+    std::istringstream bad_color("BTGA-MESH 2 3 1 0 0 0 256 0 0");
+    require(!btga::read_hull_mesh(bad_color), "invalid production color accepted");
     std::cout << "Hull adapter checks passed\n";
 }

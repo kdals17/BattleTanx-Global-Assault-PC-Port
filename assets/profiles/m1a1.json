@@ -1,0 +1,13 @@
+{
+  "name": "healthy M1A1",
+  "track_outer_x": 33,
+  "track_length": 140,
+  "track_z_center": -3,
+  "turret_forward_limit": 84,
+  "vertical": {
+    "hull": [3, 27],
+    "turret": [26, 43],
+    "left_track": [0, 15],
+    "right_track": [0, 15]
+  }
+}

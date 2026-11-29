@@ -902,7 +902,10 @@ int runtime_main(int argc, char** argv) {
             const auto& mesh = vehicle->meshes[slot];
             const auto [minimum, maximum] = btga::hull_bounds(mesh);
             std::cout << btga::vehicle_components[slot] << " slot " << slot << ": "
-                      << mesh.vertex_count << " vertices, " << mesh.triangle_count << " triangles, ["
+                      << mesh.vertex_count << " vertices, " << mesh.triangle_count << " triangles, "
+                      << btga::hull_batch_count(mesh) << " batches, "
+                      << 8 * (1 + btga::hull_allocation_slots(mesh, btga::HullMaterial::neutral))
+                      << " arena bytes, ["
                       << minimum[0] << ',' << minimum[1] << ',' << minimum[2] << "] to ["
                       << maximum[0] << ',' << maximum[1] << ',' << maximum[2] << "]\n";
         }

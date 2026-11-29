@@ -1,0 +1,139 @@
+{
+  "format": "BTGA-MESH 2",
+  "source": "scout-01-v2.glb",
+  "profile": "enhanced",
+  "target": "healthy M1A1",
+  "axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X"
+  },
+  "turret_runtime_pivot": [
+    0,
+    0,
+    0
+  ],
+  "source_pivot_blender": [
+    0.0,
+    -0.20000000298023224,
+    1.0800000429153442
+  ],
+  "arena_bytes": 14976,
+  "textures": [],
+  "warnings": [
+    "left_track: removed 16 quantized zero-area faces",
+    "right_track: removed 16 quantized zero-area faces"
+  ],
+  "components": {
+    "turret": {
+      "bounds": [
+        [
+          -18,
+          26,
+          -25
+        ],
+        [
+          18,
+          43,
+          84
+        ]
+      ],
+      "vertices": 96,
+      "triangles": 176,
+      "batches": 4,
+      "uploaded_vertices": 120,
+      "arena_bytes": 3552,
+      "colors": 4,
+      "collapsed_triangles": 0,
+      "slot": 0,
+      "materials": [
+        "Apricot identification",
+        "Deep slate",
+        "Ivory ceramic",
+        "Lagoon armor"
+      ]
+    },
+    "hull": {
+      "bounds": [
+        [
+          -26,
+          3,
+          -73
+        ],
+        [
+          26,
+          27,
+          66
+        ]
+      ],
+      "vertices": 96,
+      "triangles": 168,
+      "batches": 4,
+      "uploaded_vertices": 120,
+      "arena_bytes": 3488,
+      "colors": 4,
+      "collapsed_triangles": 0,
+      "slot": 1,
+      "materials": [
+        "Apricot identification",
+        "Deep slate",
+        "Ivory ceramic",
+        "Lagoon armor"
+      ]
+    },
+    "left_track": {
+      "bounds": [
+        [
+          22,
+          0,
+          -73
+        ],
+        [
+          36,
+          15,
+          67
+        ]
+      ],
+      "vertices": 120,
+      "triangles": 212,
+      "batches": 4,
+      "uploaded_vertices": 128,
+      "arena_bytes": 3968,
+      "colors": 3,
+      "collapsed_triangles": 16,
+      "slot": 2,
+      "materials": [
+        "Deep slate",
+        "Graphite rubber",
+        "Ivory ceramic"
+      ]
+    },
+    "right_track": {
+      "bounds": [
+        [
+          -36,
+          0,
+          -73
+        ],
+        [
+          -22,
+          15,
+          67
+        ]
+      ],
+      "vertices": 120,
+      "triangles": 212,
+      "batches": 4,
+      "uploaded_vertices": 128,
+      "arena_bytes": 3968,
+      "colors": 3,
+      "collapsed_triangles": 16,
+      "slot": 3,
+      "materials": [
+        "Deep slate",
+        "Graphite rubber",
+        "Ivory ceramic"
+      ]
+    }
+  }
+}

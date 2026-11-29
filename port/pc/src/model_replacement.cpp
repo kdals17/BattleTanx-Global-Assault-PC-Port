@@ -70,6 +70,44 @@ bool valid_mesh(const btga::HullMesh& mesh) {
     }
     return true;
 }
+
+struct Batch {
+    std::vector<unsigned> vertices;
+    std::vector<std::array<unsigned, 3>> faces;
+};
+
+std::vector<Batch> batch_mesh(const btga::HullMesh& mesh) {
+    std::vector<Batch> batches(1);
+    if (mesh.vertex_count <= 32) {
+        for (unsigned i = 0; i < mesh.vertex_count; ++i) batches[0].vertices.push_back(i);
+        batches[0].faces.assign(mesh.triangles.begin(), mesh.triangles.begin() + mesh.triangle_count);
+        return batches;
+    }
+    for (unsigned i = 0; i < mesh.triangle_count; ++i) {
+        const auto& face = mesh.triangles[i];
+        const auto& previous = batches.back().vertices;
+        unsigned needed = 0;
+        for (unsigned index : face) needed += std::find(previous.begin(), previous.end(), index) == previous.end();
+        if (previous.size() + needed > 32) batches.emplace_back();
+        auto& batch = batches.back();
+        std::array<unsigned, 3> local{};
+        for (unsigned corner = 0; corner < 3; ++corner) {
+            const auto found = std::find(batch.vertices.begin(), batch.vertices.end(), face[corner]);
+            local[corner] = static_cast<unsigned>(found - batch.vertices.begin());
+            if (found == batch.vertices.end()) batch.vertices.push_back(face[corner]);
+        }
+        batch.faces.push_back(local);
+    }
+    return batches;
+}
+
+unsigned allocation_slots(const std::vector<Batch>& batches, btga::HullMaterial material) {
+    unsigned slots = geometry_offset / 8 + 2 +
+        (material == btga::HullMaterial::neutral ? std::size(neutral_start) + std::size(neutral_end) : 0);
+    for (const auto& batch : batches) slots += 1 + batch.faces.size() + 2 * batch.vertices.size();
+    // Keep a worst-case component under 16 KiB of the shared 64 KiB bank.
+    return slots <= 2048 && batches.size() <= 32 ? slots : 0;
+}
 } // namespace
 
 std::optional<btga::HullMesh> btga::read_hull_mesh(std::istream& input) {
@@ -78,14 +116,23 @@ std::optional<btga::HullMesh> btga::read_hull_mesh(std::istream& input) {
     unsigned version;
     input.width(32);
     if (!(input >> signature >> version >> mesh.vertex_count >> mesh.triangle_count) ||
-        signature != "MOD005-HULL" || version != 1 ||
+        !((signature == "MOD005-HULL" && version == 1) || (signature == "BTGA-MESH" && version == 2)) ||
         mesh.vertex_count > mesh.vertices.size() || mesh.triangle_count > mesh.triangles.size()) {
         return std::nullopt;
     }
+    mesh.colored = version == 2;
+    if (!mesh.colored && (mesh.vertex_count > 32 || mesh.triangle_count > 60)) return std::nullopt;
     for (unsigned i = 0; i < mesh.vertex_count; ++i) {
         for (auto& coordinate : mesh.vertices[i]) {
             if (!(input >> coordinate) || coordinate < -4096 || coordinate > 4096) {
                 return std::nullopt;
+            }
+        }
+        if (mesh.colored) {
+            for (auto& color : mesh.colors[i]) {
+                unsigned value;
+                if (!(input >> value) || value > 255) return std::nullopt;
+                color = static_cast<std::uint8_t>(value);
             }
         }
     }
@@ -94,7 +141,7 @@ std::optional<btga::HullMesh> btga::read_hull_mesh(std::istream& input) {
             if (!(input >> index)) return std::nullopt;
         }
     }
-    if (!valid_mesh(mesh) || (input >> std::ws).peek() != std::char_traits<char>::eof()) {
+    if (!hull_allocation_slots(mesh, HullMaterial::neutral) || (input >> std::ws).peek() != std::char_traits<char>::eof()) {
         return std::nullopt;
     }
     return mesh;
@@ -102,7 +149,7 @@ std::optional<btga::HullMesh> btga::read_hull_mesh(std::istream& input) {
 
 std::optional<btga::HullMesh> btga::load_hull_mesh(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input || input.tellg() < 0 || input.tellg() > 8192) return std::nullopt;
+    if (!input || input.tellg() < 0 || input.tellg() > 32768) return std::nullopt;
     input.seekg(0);
     return read_hull_mesh(input);
 }
@@ -114,12 +161,14 @@ std::optional<btga::VehicleMesh> btga::load_vehicle_mesh(const std::filesystem::
     std::string header;
     if (!std::getline(manifest, header) || header != "BTGA-VEHICLE 1") return std::nullopt;
     VehicleMesh vehicle;
+    unsigned total_slots = 0;
     for (unsigned slot = 0; slot < vehicle_components.size(); ++slot) {
         const auto mesh = load_hull_mesh(directory / (std::string(vehicle_components[slot]) + ".hull"));
         if (!mesh) return std::nullopt;
+        total_slots += 1 + hull_allocation_slots(*mesh, HullMaterial::neutral);
         vehicle.meshes[slot] = *mesh;
     }
-    return vehicle;
+    return total_slots <= 4096 ? std::optional{vehicle} : std::nullopt;
 }
 
 unsigned btga::vehicle_component_mask(const char* selection) {
@@ -190,15 +239,20 @@ btga::HullBounds btga::hull_bounds(const HullMesh& mesh) {
     return result;
 }
 
+unsigned btga::hull_batch_count(const HullMesh& mesh) {
+    return valid_mesh(mesh) ? static_cast<unsigned>(batch_mesh(mesh).size()) : 0;
+}
+
 unsigned btga::hull_allocation_slots(const HullMesh& mesh, HullMaterial material) {
-    return geometry_offset / 8 + 3 + mesh.triangle_count + mesh.vertex_count * 2 +
-           (material == HullMaterial::neutral ? std::size(neutral_start) + std::size(neutral_end) : 0);
+    return valid_mesh(mesh) ? allocation_slots(batch_mesh(mesh), material) : 0;
 }
 
 bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t address,
                            std::uint32_t model, const HullMesh& mesh, HullMaterial material, unsigned slot) {
     if (slot >= vehicle_components.size() || !valid_mesh(mesh)) return false;
-    const auto bytes = hull_allocation_slots(mesh, material) * 8;
+    const auto batches = batch_mesh(mesh);
+    const auto bytes = allocation_slots(batches, material) * 8;
+    if (!bytes) return false;
     if ((address & 7U) || !arena_range(address, bytes) ||
         !range(memory, address, bytes) || !range(memory, model, 16)) return false;
 
@@ -222,7 +276,9 @@ bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t addres
     const std::uint32_t lods = address + 16;
     const std::uint32_t parts = lods + 24;
     const std::uint32_t geometry = address + geometry_offset;
-    const std::uint32_t vertices = address + bytes - mesh.vertex_count * 16;
+    unsigned uploaded = 0;
+    for (const auto& batch : batches) uploaded += batch.vertices.size();
+    const std::uint32_t vertices = address + bytes - uploaded * 16;
     store(address, lods);
     for (unsigned offset = 4; offset < 16; offset += 4) {
         store(address + offset, word(memory, model + offset));
@@ -246,12 +302,19 @@ bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t addres
     if (neutral) {
         for (auto [w0, w1] : neutral_start) emit(w0, w1);
     }
-    emit(0x01000000U | (mesh.vertex_count << 12) | (mesh.vertex_count << 1), vertices);
+    auto vertex_cursor = vertices;
+    for (const auto& batch : batches) {
+        const auto count = static_cast<unsigned>(batch.vertices.size());
+        emit(0x01000000U | (count << 12) | (count << 1), vertex_cursor);
+        for (auto [a, b, c] : batch.faces) {
+            emit(0x05000000U | (a << 17) | (b << 9) | (c << 1), 0);
+        }
+        vertex_cursor += count * 16;
+    }
 
-    std::array<std::array<double, 3>, 32> normals{};
+    std::array<std::array<double, 3>, 256> normals{};
     for (unsigned i = 0; i < mesh.triangle_count; ++i) {
         const auto [a, b, c] = mesh.triangles[i];
-        emit(0x05000000U | (a << 17) | (b << 9) | (c << 1), 0);
         const auto& p = mesh.vertices[a];
         const auto& q = mesh.vertices[b];
         const auto& r = mesh.vertices[c];
@@ -267,10 +330,12 @@ bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t addres
         for (auto [w0, w1] : neutral_end) emit(w0, w1);
     }
     emit(0xDF000000, 0);
-    for (unsigned i = 0; i < mesh.vertex_count; ++i) {
+    vertex_cursor = vertices;
+    for (const auto& batch : batches) for (const unsigned i : batch.vertices) {
         const auto [x, y, z] = mesh.vertices[i];
         const auto bits = [](std::int16_t value) { return std::uint32_t(std::uint16_t(value)); };
-        const auto vertex = vertices + 16 * i;
+        const auto vertex = vertex_cursor;
+        vertex_cursor += 16;
         store(vertex, (bits(x) << 16) | bits(y));
         store(vertex + 4, bits(z) << 16);
         store(vertex + 8, (bits(x) << 16) | bits(z));
@@ -287,14 +352,20 @@ bool btga::write_hull_model(std::span<std::uint8_t> memory, std::uint32_t addres
         if (neutral) {
             constexpr std::array<unsigned, 4> base_shade{150, 130, 95, 95};
             const unsigned gray = base_shade[slot] + unsigned(std::lround(94 * std::max(0.0, ny)));
-            store(vertex + 12, (gray << 24) | (gray << 16) | (gray << 8) | 255);
+            if (mesh.colored) {
+                const auto shade = [gray](unsigned value) { return (gray * value + 127) / 255; };
+                const auto [r, g, b] = mesh.colors[i];
+                store(vertex + 12, (shade(r) << 24) | (shade(g) << 16) | (shade(b) << 8) | 255);
+            } else {
+                store(vertex + 12, (gray << 24) | (gray << 16) | (gray << 8) | 255);
+            }
         } else {
             const auto component = [](double n) { return unsigned(std::uint8_t(std::lround(127 * n))); };
             store(vertex + 12, (component(nx) << 24) | (component(ny) << 16) |
                                (component(nz) << 8) | 255);
         }
     }
-    return true;
+    return inspect_hull_submission(memory, geometry).has_value();
 }
 
 namespace {
@@ -605,34 +676,47 @@ std::optional<btga::HullSubmission> btga::inspect_hull_submission(
         return true;
     };
     if (neutral && !verify(neutral_start)) return std::nullopt;
-    if (!in_arena(memory, cursor, 8) || !same_bank(address, cursor)) return std::nullopt;
-    const auto vtx = word(memory, cursor);
-    const auto count = (vtx >> 12) & 0xFF;
-    const auto vertices = word(memory, cursor + 4);
-    if ((vtx >> 24) != 1 || count < 3 || count > 32 || ((vtx >> 1) & 127) != count ||
-        !in_arena(memory, vertices, count * 16) || !same_bank(address, vertices)) return std::nullopt;
-
-    unsigned triangles = 0;
-    for (cursor += 8; in_arena(memory, cursor, 8) && same_bank(address, cursor); cursor += 8) {
-        const auto op = word(memory, cursor);
-        if ((op >> 24) != 5) break;
-        if (++triangles > 60 || ((op >> 17) & 127) >= count ||
-            ((op >> 9) & 127) >= count || ((op >> 1) & 127) >= count) return std::nullopt;
+    const auto valid_command = [&] { return in_arena(memory, cursor, 8) && same_bank(address, cursor); };
+    unsigned triangles = 0, uploaded = 0, batches = 0;
+    std::uint32_t vertices = 0, next_vertices = 0;
+    HullBounds bounds;
+    while (valid_command() && (word(memory, cursor) >> 24) == 1) {
+        const auto vtx = word(memory, cursor);
+        const auto count = (vtx >> 12) & 255U;
+        const auto pointer = word(memory, cursor + 4);
+        if (++batches > 32 || count < 3 || count > 32 ||
+            vtx != (0x01000000U | count << 12 | count << 1) ||
+            !in_arena(memory, pointer, count * 16) || !same_bank(address, pointer) ||
+            (batches > 1 && pointer != next_vertices)) return std::nullopt;
+        if (batches == 1) vertices = pointer;
+        next_vertices = pointer + count * 16;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto xy = word(memory, pointer + i * 16);
+            const auto zf = word(memory, pointer + i * 16 + 4);
+            const auto half = [](auto v) { return std::bit_cast<std::int16_t>(std::uint16_t(v)); };
+            const std::array<int, 3> point{half(xy >> 16), half(xy), half(zf >> 16)};
+            for (unsigned axis = 0; axis < 3; ++axis) {
+                bounds.minimum[axis] = uploaded ? std::min(bounds.minimum[axis], point[axis]) : point[axis];
+                bounds.maximum[axis] = uploaded ? std::max(bounds.maximum[axis], point[axis]) : point[axis];
+            }
+            ++uploaded;
+        }
+        const unsigned before = triangles;
+        for (cursor += 8; valid_command() && (word(memory, cursor) >> 24) == 5; cursor += 8) {
+            const auto op = word(memory, cursor);
+            const auto a = (op >> 17) & 127, b = (op >> 9) & 127, c = (op >> 1) & 127;
+            if (++triangles > 384 || a >= count || b >= count || c >= count ||
+                a == b || b == c || a == c || op & 0x00010101U ||
+                word(memory, cursor + 4) != 0) return std::nullopt;
+        }
+        if (triangles == before) return std::nullopt;
     }
-    if (!triangles || (neutral && !verify(neutral_end)) ||
-        !in_arena(memory, cursor, 8) || cursor + 8 != vertices ||
-        word(memory, cursor) != 0xDF000000 || word(memory, cursor + 4) != 0) return std::nullopt;
+    if (!batches || (neutral && !verify(neutral_end)) || !valid_command() ||
+        cursor + 8 != vertices || word(memory, cursor) != 0xDF000000 ||
+        word(memory, cursor + 4) != 0 || next_vertices - address + geometry_offset > 16384) return std::nullopt;
+    return HullSubmission{address, vertices, uploaded, triangles,
+                          (address - arena_base) / arena_bank_size, bounds, slot, batches, next_vertices - address + geometry_offset};
 
-    HullMesh decoded;
-    decoded.vertex_count = count;
-    for (unsigned i = 0; i < count; ++i) {
-        const auto xy = word(memory, vertices + i * 16);
-        const auto zf = word(memory, vertices + i * 16 + 4);
-        const auto signed_half = [](auto v) { return std::bit_cast<std::int16_t>(std::uint16_t(v)); };
-        decoded.vertices[i] = {signed_half(xy >> 16), signed_half(xy), signed_half(zf >> 16)};
-    }
-    return HullSubmission{address, vertices, count, triangles,
-                          (address - arena_base) / arena_bank_size, hull_bounds(decoded), slot};
 }
 
 bool btga::is_hull_submission(std::span<const std::uint8_t> memory, std::uint32_t address) {

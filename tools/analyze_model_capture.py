@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -137,29 +138,74 @@ def analyze(lines: list[str], manifest: dict, submissions=()) -> dict:
     }
 
 
+def log_status(lines):
+    fallback, status = Counter(), None
+    for line in lines:
+        if line.startswith(("BTGA_HULL fallback ", "BTGA_VEHICLE fallback")):
+            reason = line.partition("reason=")[2].strip() or line.partition("fallback")[2].strip(": \n")
+            fallback[reason] += 1
+        match = re.match(r"(?:Game|Process) exit status (\d+)", line)
+        if match:
+            status = int(match[1])
+    return {"logged_fallbacks": dict(fallback), "process_exit_status": status}
+
+
+def compact_summary(report):
+    exit_status = report.get("process_exit_status")
+    lines = [
+        f"{report.get('model', 'M1A1')} / {report.get('mode', 'unspecified')}",
+        f"Capture: {report['status']}",
+        f"Draws observed: {report['draw_count']}, routes prepared: {report.get('replacement_draw_count', 0)}",
+        f"Render generations sampled: {report.get('sampled_frame_count', 0)}",
+        f"Unresolved draws: {report.get('unresolved_draws', 0)}, unexpected slots: {report.get('unexpected_slots', [])}",
+        f"Process exit status: {exit_status if exit_status is not None else 'unavailable'}",
+        "Process exit and visual results are separate.",
+    ]
+    for name, component in report.get("components", {}).items():
+        samples = component["submission_samples"]
+        lines.append(f"{name}: {component['draws_observed']} observed / {component['routes_prepared']} prepared / "
+                     f"{component['submissions_sampled']} sampled submissions")
+        lines.append(f"  LOD counts: {component['lod_counts']}; banks: {sorted({s['bank'] for s in samples if 'bank' in s})}")
+        lines.append(f"  Original bounds: {component['original_bounds'] or 'unavailable'}")
+        if samples:
+            sample = samples[-1]
+            lines.append(f"  Replacement: {sample.get('bounds')}, {sample.get('vertex_count', '?')} uploaded vertices, "
+                         f"{sample.get('triangles', '?')} triangles, {sample.get('batches', 1)} batches, "
+                         f"{sample.get('arena_bytes', '?')} staged bytes")
+    lines.append(f"Logged fallbacks: {report.get('logged_fallbacks') or 'none in sampled log'}")
+    return "\n".join(lines) + "\n"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("diagnostic", type=Path)
     parser.add_argument("--submission-log", type=Path)
     parser.add_argument("--mode", default="unspecified")
+    parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     lines = args.capture.read_text().splitlines() if args.capture.is_file() else []
-    samples = []
+    samples, stats = [], {}
     if args.submission_log:
         with args.submission_log.open() as source:
             samples = queue_samples(source)
+            source.seek(0)
+            stats = log_status(source)
     if lines:
         report = analyze(lines, json.loads(args.diagnostic.read_text()), samples)
     else:
         report = {"mode": args.mode, "status": "empty_capture", "draw_count": 0,
                   "capture_file_created": args.capture.is_file(), "queue_samples": samples}
+    report.update(stats)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
+    text = compact_summary(report)
+    args.output.with_suffix(".txt").write_text(text)
+    print(json.dumps(report, indent=2) if args.verbose else text, end="" if not args.verbose else "\n")
     if not report["draw_count"]:
         parser.exit(2, "Capture contains zero draw records. Check the launch log and try zero delay.\n")
-    print(f"{report['draw_count']} draw records; {len(report['matched_slots'])} expected slots seen")
+
 
 
 if __name__ == "__main__":

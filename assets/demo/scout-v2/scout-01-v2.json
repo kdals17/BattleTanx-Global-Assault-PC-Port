@@ -1,0 +1,132 @@
+{
+  "name": "Scout-01 V2",
+  "provenance": "Original procedural artwork created for MOD-010",
+  "license": "GPL-3.0-only, same terms as the repository",
+  "file": "scout-01-v2.glb",
+  "preview": "scout-01-v2.png",
+  "source": "tools/create_scout_v2.py",
+  "units": "Blender authoring units",
+  "authoring_axes": {
+    "up": "+Z",
+    "forward": "-Y",
+    "handedness": "right"
+  },
+  "glb_axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "handedness": "right"
+  },
+  "turret_pivot_blender_world": [
+    0,
+    -0.2,
+    1.08
+  ],
+  "hierarchy": {
+    "turret_pivot": "hull",
+    "barrel": "turret_pivot",
+    "barrel_tip": "turret_pivot",
+    "hull": null,
+    "hull__enhanced_lamp_-0.86": "hull",
+    "hull__enhanced_lamp_0.86": "hull",
+    "hull__enhanced_stripe": "hull",
+    "hull__standard_deck": "hull",
+    "hull__standard_nose": "hull",
+    "left_track": "hull",
+    "left_track__enhanced_wheel_0": "left_track",
+    "left_track__enhanced_wheel_1": "left_track",
+    "left_track__enhanced_wheel_2": "left_track",
+    "left_track__enhanced_wheel_3": "left_track",
+    "left_track__enhanced_wheel_4": "left_track",
+    "left_track__standard_rail": "left_track",
+    "portable_antenna": "turret_pivot",
+    "portable_grille_1.05": "hull",
+    "portable_grille_1.22": "hull",
+    "portable_grille_1.39": "hull",
+    "portable_grille_1.56": "hull",
+    "portable_grille_1.73": "hull",
+    "portable_left_track_cleat_0": "left_track",
+    "portable_left_track_cleat_1": "left_track",
+    "portable_left_track_cleat_10": "left_track",
+    "portable_left_track_cleat_11": "left_track",
+    "portable_left_track_cleat_12": "left_track",
+    "portable_left_track_cleat_13": "left_track",
+    "portable_left_track_cleat_2": "left_track",
+    "portable_left_track_cleat_3": "left_track",
+    "portable_left_track_cleat_4": "left_track",
+    "portable_left_track_cleat_5": "left_track",
+    "portable_left_track_cleat_6": "left_track",
+    "portable_left_track_cleat_7": "left_track",
+    "portable_left_track_cleat_8": "left_track",
+    "portable_left_track_cleat_9": "left_track",
+    "portable_left_track_hub_0": "left_track",
+    "portable_left_track_hub_1": "left_track",
+    "portable_left_track_hub_2": "left_track",
+    "portable_left_track_hub_3": "left_track",
+    "portable_left_track_hub_4": "left_track",
+    "portable_right_track_cleat_0": "right_track",
+    "portable_right_track_cleat_1": "right_track",
+    "portable_right_track_cleat_10": "right_track",
+    "portable_right_track_cleat_11": "right_track",
+    "portable_right_track_cleat_12": "right_track",
+    "portable_right_track_cleat_13": "right_track",
+    "portable_right_track_cleat_2": "right_track",
+    "portable_right_track_cleat_3": "right_track",
+    "portable_right_track_cleat_4": "right_track",
+    "portable_right_track_cleat_5": "right_track",
+    "portable_right_track_cleat_6": "right_track",
+    "portable_right_track_cleat_7": "right_track",
+    "portable_right_track_cleat_8": "right_track",
+    "portable_right_track_cleat_9": "right_track",
+    "portable_right_track_hub_0": "right_track",
+    "portable_right_track_hub_1": "right_track",
+    "portable_right_track_hub_2": "right_track",
+    "portable_right_track_hub_3": "right_track",
+    "portable_right_track_hub_4": "right_track",
+    "right_track": "hull",
+    "right_track__enhanced_wheel_0": "right_track",
+    "right_track__enhanced_wheel_1": "right_track",
+    "right_track__enhanced_wheel_2": "right_track",
+    "right_track__enhanced_wheel_3": "right_track",
+    "right_track__enhanced_wheel_4": "right_track",
+    "right_track__standard_rail": "right_track",
+    "turret": "turret_pivot",
+    "turret__enhanced_hatch": "turret_pivot"
+  },
+  "materials": {
+    "Lagoon armor": [
+      0.05000000074505806,
+      0.41999998688697815,
+      0.4699999988079071,
+      1.0
+    ],
+    "Deep slate": [
+      0.03999999910593033,
+      0.09000000357627869,
+      0.17000000178813934,
+      1.0
+    ],
+    "Apricot identification": [
+      0.949999988079071,
+      0.3499999940395355,
+      0.07999999821186066,
+      1.0
+    ],
+    "Ivory ceramic": [
+      0.7400000095367432,
+      0.7699999809265137,
+      0.7300000190734863,
+      1.0
+    ],
+    "Graphite rubber": [
+      0.07999999821186066,
+      0.10000000149011612,
+      0.11999999731779099,
+      1.0
+    ]
+  },
+  "textures": [],
+  "geometry": {
+    "source_vertices": 800,
+    "triangles": 1328
+  }
+}

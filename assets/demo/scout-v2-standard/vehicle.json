@@ -1,0 +1,135 @@
+{
+  "format": "BTGA-MESH 2",
+  "source": "scout-01-v2.glb",
+  "profile": "standard",
+  "target": "healthy M1A1",
+  "axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X"
+  },
+  "turret_runtime_pivot": [
+    0,
+    0,
+    0
+  ],
+  "source_pivot_blender": [
+    0.0,
+    -0.20000000298023224,
+    1.0800000429153442
+  ],
+  "arena_bytes": 8464,
+  "textures": [],
+  "warnings": [
+    "left_track: removed 16 quantized zero-area faces",
+    "right_track: removed 16 quantized zero-area faces"
+  ],
+  "components": {
+    "turret": {
+      "bounds": [
+        [
+          -18,
+          26,
+          -25
+        ],
+        [
+          18,
+          43,
+          84
+        ]
+      ],
+      "vertices": 72,
+      "triangles": 132,
+      "batches": 3,
+      "uploaded_vertices": 88,
+      "arena_bytes": 2680,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 0,
+      "materials": [
+        "Apricot identification",
+        "Deep slate",
+        "Lagoon armor"
+      ]
+    },
+    "hull": {
+      "bounds": [
+        [
+          -26,
+          3,
+          -73
+        ],
+        [
+          26,
+          27,
+          66
+        ]
+      ],
+      "vertices": 72,
+      "triangles": 132,
+      "batches": 3,
+      "uploaded_vertices": 88,
+      "arena_bytes": 2680,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 1,
+      "materials": [
+        "Deep slate",
+        "Ivory ceramic",
+        "Lagoon armor"
+      ]
+    },
+    "left_track": {
+      "bounds": [
+        [
+          22,
+          0,
+          -73
+        ],
+        [
+          34,
+          15,
+          67
+        ]
+      ],
+      "vertices": 40,
+      "triangles": 72,
+      "batches": 2,
+      "uploaded_vertices": 48,
+      "arena_bytes": 1552,
+      "colors": 2,
+      "collapsed_triangles": 16,
+      "slot": 2,
+      "materials": [
+        "Deep slate",
+        "Graphite rubber"
+      ]
+    },
+    "right_track": {
+      "bounds": [
+        [
+          -34,
+          0,
+          -73
+        ],
+        [
+          -22,
+          15,
+          67
+        ]
+      ],
+      "vertices": 40,
+      "triangles": 72,
+      "batches": 2,
+      "uploaded_vertices": 48,
+      "arena_bytes": 1552,
+      "colors": 2,
+      "collapsed_triangles": 16,
+      "slot": 3,
+      "materials": [
+        "Deep slate",
+        "Graphite rubber"
+      ]
+    }
+  }
+}

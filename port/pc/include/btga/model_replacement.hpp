@@ -11,8 +11,10 @@
 namespace btga {
 
 struct HullMesh {
-    std::array<std::array<std::int16_t, 3>, 32> vertices{};
-    std::array<std::array<unsigned, 3>, 60> triangles{};
+    std::array<std::array<std::int16_t, 3>, 256> vertices{};
+    std::array<std::array<unsigned, 3>, 384> triangles{};
+    std::array<std::array<std::uint8_t, 3>, 256> colors{};
+    bool colored = false;
     unsigned vertex_count = 0;
     unsigned triangle_count = 0;
 };
@@ -49,8 +51,11 @@ struct HullSubmission {
     unsigned bank = 0;
     HullBounds bounds;
     unsigned slot = 1;
+    unsigned batch_count = 1;
+    unsigned arena_bytes = 0;
 };
 
+unsigned hull_batch_count(const HullMesh& mesh);
 HullBounds hull_bounds(const HullMesh& mesh);
 unsigned hull_allocation_slots(const HullMesh& mesh, HullMaterial material);
 std::optional<HullSubmission> inspect_hull_submission(std::span<const std::uint8_t> memory,
