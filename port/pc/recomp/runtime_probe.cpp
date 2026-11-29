@@ -898,8 +898,11 @@ int runtime_main(int argc, char** argv) {
             std::cerr << "Invalid or missing hull mesh: " << argv[2] << '\n';
             return 1;
         }
+        const auto [minimum, maximum] = btga::hull_bounds(*mesh);
         std::cout << "Hull mesh: " << mesh->vertex_count << " vertices, "
-                  << mesh->triangle_count << " triangles\n";
+                  << mesh->triangle_count << " triangles\nBounds XYZ: ["
+                  << minimum[0] << ", " << minimum[1] << ", " << minimum[2] << "] to ["
+                  << maximum[0] << ", " << maximum[1] << ", " << maximum[2] << "]\n";
         return 0;
     }
     if (argc > 0 && argv != nullptr && argv[0] != nullptr) {

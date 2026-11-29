@@ -50,6 +50,7 @@ def analyze(lines: list[str], manifest: dict) -> dict:
     return {
         "model": manifest["model"],
         "draw_count": len(draws),
+        "replacement_draw_count": sum(bool(draw.get("replacement_model")) for draw in draws),
         "sampled_frame_count": len(frame_counts),
         "frame_source": header.get("frame_source", "legacy_game_counter"),
         "commands_scope": header.get("commands_scope", "prefix_only"),
@@ -66,6 +67,9 @@ def analyze(lines: list[str], manifest: dict) -> dict:
             "slot", "model", "selected_lod", "part_count", "part_list",
             "first_part_a", "first_part_b", "first_part_c", "render_flags", "part_transform",
             "commands", "command_count", "first_command_w0", "first_command_w1", "matrix")}
+            | {key: draw[key] for key in (
+                "frame", "replacement_model", "model_xz_bounds", "original_vertices_read",
+                "original_lists_completed", "original_vertex_bounds") if key in draw}
             for draw in draws[: min(8, len(draws))]],
     }
 

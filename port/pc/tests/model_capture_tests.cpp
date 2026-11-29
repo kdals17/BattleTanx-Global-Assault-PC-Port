@@ -132,6 +132,13 @@ int main() {
         put_word(memory, parts, 0x80301000U);
         put_word(memory, parts + 4, 0x80302000U);
         put_word(memory, parts + 8, 0x80303000U);
+        put_word(memory, 0x80303000U, 0x01002004U);
+        put_word(memory, 0x80303004U, 0x80303100U);
+        put_word(memory, 0x80303008U, 0xDF000000U);
+        put_word(memory, 0x80303100U, 0xFFDF0000U);
+        put_word(memory, 0x80303104U, 0xFFB70000U);
+        put_word(memory, 0x80303110U, 0x0021001EU);
+        put_word(memory, 0x80303114U, 0x00470000U);
         put_word(memory, object + 0x30, std::bit_cast<std::uint32_t>(100.0F));
         put_word(memory, 0x802194B0U, std::bit_cast<std::uint32_t>(500.0F));
         put_word(memory, stack + 0x14, 1);
@@ -147,5 +154,9 @@ int main() {
     require(line.find("\"slot\":1") != std::string::npos, "decoded slot is incorrect");
     require(line.find("\"selected_lod\":1") != std::string::npos, "decoded LOD is incorrect");
     require(line.find("\"part_count\":1") != std::string::npos, "decoded part count is incorrect");
+    require(line.find("\"original_lists_completed\":1") != std::string::npos,
+            "original geometry list failed to terminate");
+    require(line.find("\"original_vertex_bounds\":[-33,0,-73,33,30,71]") != std::string::npos,
+            "original geometry bounds are incorrect");
     std::filesystem::remove(decoded_path);
 }

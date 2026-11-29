@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "btga/texture_packs.hpp"
+#include "btga/model_replacement.hpp"
 #include "btga/btga_gameplay.h"
 #include "btga/dedicated_resume.hpp"
 #include "btga/gameplay_digest.hpp"
@@ -457,7 +458,11 @@ public:
         app_->state->rsp->reset();
         app_->interpreter->loadUCodeGBI(task->t.ucode & 0x3FFFFFFU,
                                        task->t.ucode_data & 0x3FFFFFFU, true);
+        static const bool neutral_hulls = btga::neutral_hull_requested();
+        const auto previous_opcode = app_->interpreter->extendedOpCode;
+        if (neutral_hulls) app_->interpreter->extendedOpCode = btga::hull_rt64_opcode;
         app_->processDisplayLists(app_->core.RDRAM, task->t.data_ptr & 0x3FFFFFFU, 0, true);
+        if (neutral_hulls) app_->interpreter->extendedOpCode = previous_opcode;
     }
     void send_dummy_workload(std::uint32_t address) override {
         if (!app_) return;

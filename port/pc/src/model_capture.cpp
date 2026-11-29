@@ -13,7 +13,7 @@ namespace {
 constexpr std::size_t rdram_size = 8U * 1024U * 1024U;
 
 bool guest_range(std::uint32_t address, std::size_t size) {
-    const std::uint32_t segment = address & 0xE0000000U;
+    const std::uint32_t segment = address & 0xFF800000U;
     const std::size_t offset = address & 0x007FFFFFU;
     return (segment == 0x80000000U || segment == 0xA0000000U) &&
            size <= rdram_size && offset <= rdram_size - size;
@@ -31,6 +31,52 @@ std::uint8_t guest_byte(const std::uint8_t* rdram, std::uint32_t address) {
 
 float guest_float(const std::uint8_t* rdram, std::uint32_t address) {
     return std::bit_cast<float>(guest_word(rdram, address));
+}
+
+std::uint32_t direct_dma_address(std::uint32_t address) {
+    const auto segment = address & 0xFF000000U;
+    if (segment != 0 && segment != 0x80000000U) return 0;
+    const auto physical = address & 0x00FFFFF8U;
+    return physical < rdram_size ? 0x80000000U | physical : 0;
+}
+
+std::int16_t signed_half(std::uint32_t word) {
+    return std::bit_cast<std::int16_t>(std::uint16_t(word));
+}
+
+void sample_original_geometry(const std::uint8_t* rdram, btga::ModelCaptureRecord& record) {
+    for (unsigned part = 0; part < std::min<unsigned>(32, record.part_count); ++part) {
+        const auto ref = record.part_list + part * 12;
+        if (!guest_range(ref, 12)) break;
+        const auto geometry = direct_dma_address(guest_word(rdram, ref + 8));
+        if (!geometry) continue;
+        for (unsigned index = 0; index < 64; ++index) {
+            const auto command = geometry + index * 8;
+            if (!guest_range(command, 8)) break;
+            const auto w0 = guest_word(rdram, command);
+            if ((w0 >> 24) == 0xDF) {
+                ++record.original_lists_completed;
+                break;
+            }
+            if ((w0 >> 24) == 0xDE) break; // No recursive or segmented list reads.
+            if ((w0 >> 24) != 0x01) continue;
+            const auto count = (w0 >> 12) & 0xFFU;
+            const auto vertices = direct_dma_address(guest_word(rdram, command + 4));
+            if (!count || count > 32 || !guest_range(vertices, count * 16)) continue;
+            for (unsigned v = 0; v < count; ++v) {
+                const auto xy = guest_word(rdram, vertices + v * 16);
+                const auto zf = guest_word(rdram, vertices + v * 16 + 4);
+                const std::array<int, 3> xyz{signed_half(xy >> 16), signed_half(xy), signed_half(zf >> 16)};
+                for (unsigned axis = 0; axis < 3; ++axis) {
+                    auto& low = record.original_vertex_bounds[axis];
+                    auto& high = record.original_vertex_bounds[axis + 3];
+                    low = record.original_vertices_read ? std::min(low, xyz[axis]) : xyz[axis];
+                    high = record.original_vertices_read ? std::max(high, xyz[axis]) : xyz[axis];
+                }
+                ++record.original_vertices_read;
+            }
+        }
+    }
 }
 
 unsigned selected_model_lod(float x, float y, float view_x, float view_y,
@@ -150,6 +196,7 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
     ++sample_count_;
     output_ << "{\"type\":\"draw\",\"frame\":" << record.frame
             << ",\"model\":" << record.model << ",\"slot\":" << record.slot
+            << ",\"replacement_model\":" << record.replacement_model
             << ",\"transform\":" << record.transform
             << ",\"lod_mode\":" << static_cast<unsigned>(record.lod_mode)
             << ",\"selected_lod\":" << static_cast<unsigned>(record.selected_lod)
@@ -165,7 +212,17 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
             << ",\"command_count\":" << record.command_count
             << ",\"override_part\":" << record.override_part
             << ",\"render_flags\":" << record.render_flags
-            << ",\"part_transform\":" << record.part_transform << ",\"matrix\":[";
+            << ",\"part_transform\":" << record.part_transform << ",\"model_xz_bounds\":["
+            << record.model_xz_bounds[0] << ',' << record.model_xz_bounds[1] << ','
+            << record.model_xz_bounds[2] << ',' << record.model_xz_bounds[3]
+            << "],\"original_vertices_read\":" << record.original_vertices_read
+            << ",\"original_lists_completed\":" << record.original_lists_completed
+            << ",\"original_vertex_bounds\":[";
+    for (std::size_t index = 0; index < record.original_vertex_bounds.size(); ++index) {
+        if (index) output_ << ',';
+        output_ << record.original_vertex_bounds[index];
+    }
+    output_ << "],\"matrix\":[";
     for (std::size_t index = 0; index < record.matrix.size(); ++index) {
         if (index) output_ << ',';
         output_ << record.matrix[index];
@@ -178,7 +235,8 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
 
 void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
                               std::uint32_t object, std::uint32_t stack,
-                              std::uint32_t render_flags, ModelCapture& capture, std::uint32_t frame) {
+                              std::uint32_t render_flags, ModelCapture& capture, std::uint32_t frame,
+                              std::uint32_t replacement_model) {
     if (!capture.enabled() || !rdram) return;
     if (!guest_range(model, 16) || !guest_range(object, 64) || !guest_range(stack, 0x28)) return;
     const std::uint32_t lods = guest_word(rdram, model);
@@ -209,6 +267,11 @@ void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
         ModelCaptureRecord record;
         record.frame = frame;
         record.model = model;
+        record.replacement_model = replacement_model;
+        const auto low = guest_word(rdram, model + 4);
+        const auto high = guest_word(rdram, model + 8);
+        record.model_xz_bounds = {signed_half(low >> 16), signed_half(low),
+                                  signed_half(high >> 16), signed_half(high)};
         record.slot = slot;
         record.transform = object;
         record.part_list = part_list;
@@ -229,6 +292,7 @@ void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
             record.first_part_a = guest_word(rdram, part_list);
             record.first_part_b = guest_word(rdram, part_list + 4);
             record.first_part_c = guest_word(rdram, part_list + 8);
+            if (slot == 1) sample_original_geometry(rdram, record);
         }
         for (unsigned index = 0; index < record.matrix.size(); ++index) {
             record.matrix[index] = guest_float(rdram, object + index * 4);

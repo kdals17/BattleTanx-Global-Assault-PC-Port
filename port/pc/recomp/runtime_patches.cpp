@@ -117,6 +117,7 @@ float read_guest_float(std::uint8_t* rdram, std::uint32_t address) {
 std::atomic_uint32_t model_render_frame{0};
 thread_local bool inside_tank_draw = false;
 thread_local std::uint32_t cached_hull_frame = 0;
+thread_local const std::uint8_t* cached_hull_memory = nullptr;
 thread_local std::uint32_t cached_hull_source = 0;
 thread_local gpr cached_hull = 0;
 
@@ -143,18 +144,72 @@ extern "C" void btga_model_draw_frame() {
     model_render_frame.fetch_add(1, std::memory_order_relaxed);
 }
 
+bool replacement_diagnostics() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("BTGA_REPLACEMENT_DIAGNOSTICS");
+        return value && std::string_view{value} == "1";
+    }();
+    return enabled;
+}
+
+// Use the same arena as the original geometry. Log one draw per sampled
+// generation so repeated hulls in the opening cinematic leave room for play.
 extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* ctx) {
     static std::atomic_uint remaining{12};
-    if (!replacement_hull() || remaining.load(std::memory_order_relaxed) == 0) return;
+    static std::atomic_uint32_t last_frame{0};
+    if (!replacement_diagnostics() || !replacement_hull() ||
+        remaining.load(std::memory_order_relaxed) == 0) return;
+    const auto frame = model_render_frame.load(std::memory_order_relaxed);
+    auto previous = last_frame.load(std::memory_order_relaxed);
+    if (previous && frame - previous < 300) return;
     const auto address = static_cast<std::uint32_t>(ctx->r4);
-    if (!btga::is_hull_submission({rdram, n64_rdram_size}, address)) return;
-    unsigned budget = remaining.load(std::memory_order_relaxed);
+    const auto draw = btga::inspect_hull_submission({rdram, n64_rdram_size}, address);
+    if (!draw || !last_frame.compare_exchange_strong(previous, frame, std::memory_order_relaxed)) return;
+    auto budget = remaining.load(std::memory_order_relaxed);
     while (budget && !remaining.compare_exchange_weak(budget, budget - 1,
                                                        std::memory_order_relaxed)) {}
-    if (budget) {
-        std::fprintf(stderr, "BTGA_HULL submitted slot=1 frame=%u dl=%08x\n",
-                     model_render_frame.load(std::memory_order_relaxed), address);
+    if (!budget) return;
+    const auto& [min, max] = draw->bounds;
+    std::fprintf(stderr, "BTGA_HULL submitted slot=1 frame=%u bank=%u dl=%08x geometry=%08x "
+                         "vertices=%08x vtx=%u tris=%u bounds=[%d,%d,%d]:[%d,%d,%d] validated=1\n",
+                 frame, draw->bank, address, draw->geometry, draw->vertices,
+                 draw->vertex_count, draw->triangle_count, min[0], min[1], min[2], max[0], max[1], max[2]);
+}
+
+gpr substitute_hull(std::uint8_t* rdram, recomp_context* ctx, std::uint32_t frame,
+                    std::uint32_t model, std::uint32_t object, std::uint32_t stack,
+                    std::uint32_t flags) {
+    if (!inside_tank_draw) return 0;
+    const auto* mesh = replacement_hull();
+    if (!mesh || !btga::is_hull_draw({rdram, n64_rdram_size}, model, object, stack, flags)) return 0;
+    if (cached_hull_frame == frame && cached_hull_source == model &&
+        cached_hull_memory == rdram) return cached_hull;
+
+    cached_hull_frame = frame;
+    cached_hull_memory = rdram;
+    cached_hull_source = model;
+    cached_hull = 0;
+#ifdef BTGA_HAS_RT64
+    static const auto material = btga::neutral_hull_requested() ?
+        btga::HullMaterial::neutral : btga::HullMaterial::inherited;
+#else
+    constexpr auto material = btga::HullMaterial::inherited;
+#endif
+    recomp_context allocation = *ctx;
+    allocation.r4 = btga::hull_allocation_slots(*mesh, material);
+    func_8007B190(rdram, &allocation);
+    auto memory = std::span<std::uint8_t>{rdram, n64_rdram_size};
+    if (btga::write_hull_model(memory, static_cast<std::uint32_t>(allocation.r2), model, *mesh, material)) {
+        cached_hull = allocation.r2;
+    } else if (replacement_diagnostics()) {
+        static thread_local unsigned fallback_reports = 0;
+        if (fallback_reports < 4) {
+            ++fallback_reports;
+            std::fprintf(stderr, "BTGA_HULL fallback frame=%u reason=%s\n", frame,
+                         allocation.r2 ? "descriptor_or_arena_layout" : "arena_full");
+        }
     }
+    return cached_hull;
 }
 
 extern "C" void btga_capture_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
@@ -164,26 +219,10 @@ extern "C" void btga_capture_model_draw(std::uint8_t* rdram, recomp_context* ctx
     const auto object = static_cast<std::uint32_t>(ctx->r6);
     const auto stack = static_cast<std::uint32_t>(ctx->r29);
     const auto flags = static_cast<std::uint32_t>(ctx->r7);
-    btga::observe_model_draw(rdram, model, object, stack, flags, capture, frame);
-    if (!inside_tank_draw) return;
-    const auto* mesh = replacement_hull();
-    if (!mesh || !btga::is_hull_draw({rdram, n64_rdram_size}, model, object, stack, flags)) return;
-
-    if (cached_hull_frame != frame || cached_hull_source != model) {
-        cached_hull_frame = frame;
-        cached_hull_source = model;
-        cached_hull = 0;
-        // The translated leaf allocator advances the active graphics bank cursor.
-        // Keep the original draw registers and matrix available for fallback.
-        recomp_context allocation = *ctx;
-        allocation.r4 = (btga::hull_arena_words + 1) / 2;
-        func_8007B190(rdram, &allocation);
-        auto memory = std::span<std::uint8_t>{rdram, n64_rdram_size};
-        if (btga::write_hull_model(memory, static_cast<std::uint32_t>(allocation.r2), model, *mesh)) {
-            cached_hull = allocation.r2;
-        }
-    }
-    if (cached_hull) ctx->r4 = cached_hull;
+    const auto replacement = substitute_hull(rdram, ctx, frame, model, object, stack, flags);
+    btga::observe_model_draw(rdram, model, object, stack, flags, capture, frame,
+                             static_cast<std::uint32_t>(replacement));
+    if (replacement) ctx->r4 = replacement;
 }
 
 extern "C" void btga_online_seed_step(std::uint8_t*, recomp_context* ctx) {

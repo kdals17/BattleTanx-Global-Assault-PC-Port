@@ -14,12 +14,12 @@ blender_command=(flatpak run org.blender.Blender)
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-005-native-geometry-adapter ]]; then
-            printf 'Switch to feature/mod-005-native-geometry-adapter before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-006-replacement-stabilization ]]; then
+            printf 'Switch to feature/mod-006-replacement-stabilization before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-005-native-geometry-adapter
-        git merge --ff-only origin/feature/mod-005-native-geometry-adapter
+        git fetch origin feature/mod-006-replacement-stabilization
+        git merge --ff-only origin/feature/mod-006-replacement-stabilization
         ;;
     extract)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
@@ -48,10 +48,23 @@ case "${1:-}" in
     validate-hull)
         exec ./build-pc-rt64/BattleTanxGA --validate-hull "${2:-assets/demo/scout-wedge.hull}"
         ;;
-    play-replacement)
+    convert-scout-hull)
+        "${blender_command[@]}" --background --python-exit-code 1 \
+            --python "$repo_root/tools/calibrate_hull.py" -- "$repo_root/assets/demo/scout-01.glb" \
+            --output "$diagnostics_root/scout-01-calibrated.hull"
+        ;;
+    play-replacement|capture-replacement)
         mkdir -p "$diagnostics_root"
         export BTGA_REPLACEMENT_HULL="${2:-$repo_root/assets/demo/scout-wedge.hull}"
-        bash "$repo_root/tools/modernized_local.sh" play 2>&1 | tee "$diagnostics_root/M1A1-replacement.log"
+        if [[ "$1" == capture-replacement ]]; then
+            export BTGA_REPLACEMENT_DIAGNOSTICS=1
+            export BTGA_CAPTURE_LABEL=M1A1-replacement
+            bash "$repo_root/tools/modernized_local.sh" capture-model M1A1 2>&1 |
+                tee "${BTGA_REPLACEMENT_LOG:-$diagnostics_root/M1A1-replacement.log}"
+        else
+            bash "$repo_root/tools/modernized_local.sh" play 2>&1 |
+                tee "${BTGA_REPLACEMENT_LOG:-$diagnostics_root/M1A1-replacement.log}"
+        fi
         ;;
     validate-replacement)
         manifest="${2:-assets/demo/scout-01.json}"
@@ -68,16 +81,21 @@ case "${1:-}" in
         export BTGA_MODEL_CAPTURE_SLOTS
         BTGA_MODEL_CAPTURE_SLOTS="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(",".join(str(x) for x in sorted({r["model_slot"] for r in d["healthy_lod0_references"]})))' "$diagnostic")"
         test -n "$BTGA_MODEL_CAPTURE_SLOTS" || { printf 'Model diagnostic contains no slots\n' >&2; exit 1; }
-        export BTGA_MODEL_CAPTURE_PATH="$diagnostics_root/$model_name-capture.jsonl"
+        export BTGA_MODEL_CAPTURE_PATH="$diagnostics_root/${BTGA_CAPTURE_LABEL:-$model_name}-capture.jsonl"
         export BTGA_MODEL_CAPTURE_MAX_RECORDS="${BTGA_MODEL_CAPTURE_MAX_RECORDS:-128}"
         export BTGA_MODEL_CAPTURE_FRAMES="${BTGA_MODEL_CAPTURE_FRAMES:-1200}"
         exec bash "$repo_root/tools/modernized_local.sh" play
         ;;
-    analyze-model)
+    analyze-model|analyze-replacement)
         model_name="${2:-M1A1}"
-        python3 tools/analyze_model_capture.py "$diagnostics_root/$model_name-capture.jsonl" \
+        capture_label="$model_name"
+        if [[ "$1" == analyze-replacement ]]; then
+            model_name=M1A1
+            capture_label=M1A1-replacement
+        fi
+        python3 tools/analyze_model_capture.py "$diagnostics_root/$capture_label-capture.jsonl" \
             "$private_root/models/$model_name/replacement-diagnostic.json" \
-            --output "$diagnostics_root/$model_name-capture-summary.json"
+            --output "$diagnostics_root/$capture_label-capture-summary.json"
         ;;
     blender)
         model_name="${2:-M1A1}"
@@ -113,14 +131,15 @@ case "${1:-}" in
             "$archive_root/12-technical-research" "$archive_root/13-handoff-documents"
         cp -u assets/demo/scout-01.glb assets/demo/scout-01.png assets/demo/scout-01.json assets/demo/scout-wedge.hull "$archive_root/01-models/"
         cp -u docs/MOD-002-MODEL-PIPELINE.md docs/MOD-003-MODERNIZATION.md \
-            docs/MOD-004-NATIVE-MODEL.md docs/MOD-005-GEOMETRY-ADAPTER.md "$archive_root/12-technical-research/"
+            docs/MOD-004-NATIVE-MODEL.md docs/MOD-005-GEOMETRY-ADAPTER.md \
+            docs/MOD-006-REPLACEMENT-STABILIZATION.md "$archive_root/12-technical-research/"
         cp -u tools/create_demo_tank.py tools/validate_visual_replacement.py \
-            tools/preview_quality.py "$archive_root/12-technical-research/"
+            tools/preview_quality.py tools/calibrate_hull.py "$archive_root/12-technical-research/"
         cp -u docs/MOD-003-BROWSERTANX-REFERENCE.md "$archive_root/04-gameplay-mechanics/"
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|play-replacement [PATH]|capture-model [NAME]|analyze-model [NAME]|build|play|archive}\n' "$0" >&2
+        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|play|archive}\n' "$0" >&2
         exit 2
         ;;
 esac
