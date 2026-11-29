@@ -43,6 +43,28 @@ text = """
     { extern void btga_capture_model_draw(uint8_t *rdram, recomp_context *ctx); btga_capture_model_draw(rdram, ctx); }
 """
 
+# Scope replacement to the tank renderer, including its recursive draws.
+[[patches.hook]]
+func = "func_80092C38"
+before_vram = 0x80092C38
+text = """
+    { extern int btga_run_tank_draw(uint8_t *rdram, recomp_context *ctx); if (btga_run_tank_draw(rdram, ctx)) return; }
+"""
+
+[[patches.hook]]
+func = "func_8007B03C"
+before_vram = 0x8007B03C
+text = """
+    { extern void btga_model_draw_frame(void); btga_model_draw_frame(); }
+"""
+
+[[patches.hook]]
+func = "func_8007ACF8"
+before_vram = 0x8007ACF8
+text = """
+    { extern void btga_note_hull_submission(uint8_t *rdram, recomp_context *ctx); btga_note_hull_submission(rdram, ctx); }
+"""
+
 # A pre-boot online session must not seed gameplay from each machine's wall
 # clock. Both peers negotiate this value before either enters N64 code.
 [[patches.hook]]

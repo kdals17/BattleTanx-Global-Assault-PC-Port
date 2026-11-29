@@ -51,6 +51,7 @@ int main() {
         auto config = environment;
         config.path = path;
         config.max_records = 2;
+        config.interval = 1;
         btga::ModelCapture capture{config};
         require(capture.enabled(), "capture file was not opened");
         require(capture.accepts_slot(1) && !capture.accepts_slot(2), "slot filter failed");
@@ -90,6 +91,29 @@ int main() {
     }
     std::filesystem::remove(other_path);
 
+    const auto sampled_path = std::filesystem::temp_directory_path() / "btga-model-capture-sampled.jsonl";
+    {
+        btga::ModelCaptureConfig config{sampled_path, 10, 8};
+        config.interval = 3;
+        config.per_frame = 1;
+        config.delay = 2;
+        btga::ModelCapture capture{config};
+        btga::ModelCaptureRecord draw;
+        draw.frame = 20;
+        require(!capture.record(draw), "capture ignored initial delay");
+        draw.frame = 22;
+        require(capture.record(draw), "first sampled frame missing");
+        require(!capture.record(draw), "per-frame cap ignored");
+        draw.frame = 23;
+        require(!capture.record(draw), "unsampled frame was recorded");
+        draw.frame = 25;
+        require(capture.record(draw), "second sampled frame missing");
+        draw.frame = 31;
+        require(!capture.record(draw), "capture exceeded time window");
+        require(capture.count() == 2, "wrong sampled draw count");
+    }
+    std::filesystem::remove(sampled_path);
+
     const auto decoded_path = std::filesystem::temp_directory_path() / "btga-model-capture-decode.jsonl";
     {
         std::vector<std::uint8_t> memory(8U * 1024U * 1024U);
@@ -112,9 +136,9 @@ int main() {
         put_word(memory, 0x802194B0U, std::bit_cast<std::uint32_t>(500.0F));
         put_word(memory, stack + 0x14, 1);
         btga::ModelCapture capture{{decoded_path, 2, 2}};
-        btga::observe_model_draw(memory.data(), model, object, stack, 7, capture);
+        btga::observe_model_draw(memory.data(), model, object, stack, 7, capture, 200);
         require(capture.count() == 1, "synthetic draw was not decoded");
-        btga::observe_model_draw(memory.data(), 0x807FFFFFU, object, stack, 7, capture);
+        btga::observe_model_draw(memory.data(), 0x807FFFFFU, object, stack, 7, capture, 200);
         require(capture.count() == 1, "invalid model pointer was accepted");
     }
     std::ifstream decoded{decoded_path};

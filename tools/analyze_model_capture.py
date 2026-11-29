@@ -39,11 +39,20 @@ def analyze(lines: list[str], manifest: dict) -> dict:
         draws.append(draw)
     if draws and draws[-1]["frame"] - draws[0]["frame"] >= frames:
         raise ValueError("Capture frame limit was exceeded")
+    frame_counts = Counter(draw["frame"] for draw in draws)
+    per_frame = header.get("per_frame", limit)
+    if not isinstance(per_frame, int) or not 1 <= per_frame <= 256 or any(
+        count > per_frame for count in frame_counts.values()
+    ):
+        raise ValueError("Capture per-frame limit is invalid or exceeded")
     slot_counts = Counter(draw["slot"] for draw in draws if draw["slot"] != 0xFFFFFFFF)
     lod_counts = Counter(draw["selected_lod"] for draw in draws)
     return {
         "model": manifest["model"],
         "draw_count": len(draws),
+        "sampled_frame_count": len(frame_counts),
+        "frame_source": header.get("frame_source", "legacy_game_counter"),
+        "commands_scope": header.get("commands_scope", "prefix_only"),
         "matched_slots": sorted(expected_slots & slot_counts.keys()),
         "missing_slots": sorted(expected_slots - slot_counts.keys()),
         "unexpected_slots": sorted(slot_counts.keys() - expected_slots),

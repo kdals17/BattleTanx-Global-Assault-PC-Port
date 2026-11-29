@@ -20,6 +20,7 @@
 #include "funcs.h"
 #include "librecomp/game.hpp"
 #include "btga/rom.hpp"
+#include "btga/model_replacement.hpp"
 #include "btga/dedicated_resume.hpp"
 #include "btga/pc_settings.hpp"
 #include "btga/master_client.hpp"
@@ -891,6 +892,16 @@ void patch_screen_edge_scissors(std::uint8_t*, recomp_context*) {
 }
 
 int runtime_main(int argc, char** argv) {
+    if (argc == 3 && std::string_view{argv[1]} == "--validate-hull") {
+        const auto mesh = btga::load_hull_mesh(argv[2]);
+        if (!mesh) {
+            std::cerr << "Invalid or missing hull mesh: " << argv[2] << '\n';
+            return 1;
+        }
+        std::cout << "Hull mesh: " << mesh->vertex_count << " vertices, "
+                  << mesh->triangle_count << " triangles\n";
+        return 0;
+    }
     if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
         btga::configure_pc_user_data_directory(std::filesystem::path{argv[0]});
     }

@@ -11,7 +11,10 @@ namespace btga {
 struct ModelCaptureConfig {
     std::filesystem::path path;
     unsigned max_records = 128;
-    unsigned max_frames = 300;
+    unsigned max_frames = 1200;
+    unsigned interval = 30;
+    unsigned per_frame = 8;
+    unsigned delay = 0;
     std::array<std::uint32_t, 32> slots{};
     unsigned slot_count = 0;
     static ModelCaptureConfig from_environment();
@@ -47,7 +50,7 @@ public:
     bool record(const ModelCaptureRecord& record);
     unsigned count() const;
     bool full() const;
-    bool accepts_frame(std::uint32_t frame) const;
+    bool accepts_frame(std::uint32_t frame);
     bool accepts_slot(std::uint32_t slot) const;
 
 private:
@@ -56,11 +59,13 @@ private:
     mutable std::mutex mutex_;
     std::uint32_t first_frame_ = 0;
     unsigned count_ = 0;
+    std::uint32_t last_sample_ = 0;
+    unsigned sample_count_ = 0;
     bool started_ = false;
 };
 
 void observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
                         std::uint32_t object, std::uint32_t stack,
-                        std::uint32_t render_flags, ModelCapture& capture);
+                        std::uint32_t render_flags, ModelCapture& capture, std::uint32_t frame);
 
 } // namespace btga

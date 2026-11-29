@@ -14,8 +14,12 @@ blender_command=(flatpak run org.blender.Blender)
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        git fetch origin feature/mod-004-native-model-replacement
-        git merge --ff-only origin/feature/mod-004-native-model-replacement
+        if [[ "$(git branch --show-current)" != feature/mod-005-native-geometry-adapter ]]; then
+            printf 'Switch to feature/mod-005-native-geometry-adapter before syncing.\n' >&2
+            exit 1
+        fi
+        git fetch origin feature/mod-005-native-geometry-adapter
+        git merge --ff-only origin/feature/mod-005-native-geometry-adapter
         ;;
     extract)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
@@ -41,6 +45,14 @@ case "${1:-}" in
         python3 tools/validate_visual_replacement.py assets/demo/scout-01.json assets/demo/scout-01.glb \
             --output "$diagnostics_root/scout-01-preflight.json"
         ;;
+    validate-hull)
+        exec ./build-pc-rt64/BattleTanxGA --validate-hull "${2:-assets/demo/scout-wedge.hull}"
+        ;;
+    play-replacement)
+        mkdir -p "$diagnostics_root"
+        export BTGA_REPLACEMENT_HULL="${2:-$repo_root/assets/demo/scout-wedge.hull}"
+        bash "$repo_root/tools/modernized_local.sh" play 2>&1 | tee "$diagnostics_root/M1A1-replacement.log"
+        ;;
     validate-replacement)
         manifest="${2:-assets/demo/scout-01.json}"
         model="${3:-assets/demo/scout-01.glb}"
@@ -58,7 +70,7 @@ case "${1:-}" in
         test -n "$BTGA_MODEL_CAPTURE_SLOTS" || { printf 'Model diagnostic contains no slots\n' >&2; exit 1; }
         export BTGA_MODEL_CAPTURE_PATH="$diagnostics_root/$model_name-capture.jsonl"
         export BTGA_MODEL_CAPTURE_MAX_RECORDS="${BTGA_MODEL_CAPTURE_MAX_RECORDS:-128}"
-        export BTGA_MODEL_CAPTURE_FRAMES="${BTGA_MODEL_CAPTURE_FRAMES:-300}"
+        export BTGA_MODEL_CAPTURE_FRAMES="${BTGA_MODEL_CAPTURE_FRAMES:-1200}"
         exec bash "$repo_root/tools/modernized_local.sh" play
         ;;
     analyze-model)
@@ -99,16 +111,16 @@ case "${1:-}" in
     archive)
         mkdir -p "$archive_root/01-models" "$archive_root/04-gameplay-mechanics" \
             "$archive_root/12-technical-research" "$archive_root/13-handoff-documents"
-        cp -u assets/demo/scout-01.glb assets/demo/scout-01.png assets/demo/scout-01.json "$archive_root/01-models/"
+        cp -u assets/demo/scout-01.glb assets/demo/scout-01.png assets/demo/scout-01.json assets/demo/scout-wedge.hull "$archive_root/01-models/"
         cp -u docs/MOD-002-MODEL-PIPELINE.md docs/MOD-003-MODERNIZATION.md \
-            docs/MOD-004-NATIVE-MODEL.md "$archive_root/12-technical-research/"
+            docs/MOD-004-NATIVE-MODEL.md docs/MOD-005-GEOMETRY-ADAPTER.md "$archive_root/12-technical-research/"
         cp -u tools/create_demo_tank.py tools/validate_visual_replacement.py \
             tools/preview_quality.py "$archive_root/12-technical-research/"
         cp -u docs/MOD-003-BROWSERTANX-REFERENCE.md "$archive_root/04-gameplay-mechanics/"
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|capture-model [NAME]|analyze-model [NAME]|build|play|archive}\n' "$0" >&2
+        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|play-replacement [PATH]|capture-model [NAME]|analyze-model [NAME]|build|play|archive}\n' "$0" >&2
         exit 2
         ;;
 esac

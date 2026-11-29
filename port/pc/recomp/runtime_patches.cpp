@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstdlib>
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include "recomp.h"
 #include "btga/gameplay_digest.hpp"
 #include "btga/model_capture.hpp"
+#include "btga/model_replacement.hpp"
 #include "btga/online_bootstrap.hpp"
 #include "dedicated_runtime_bridge.hpp"
 #include "dedicated_client_bridge.hpp"
@@ -29,6 +31,9 @@ extern "C" float btga_screen_shake_intensity();
 extern "C" float btga_music_volume_setting();
 extern "C" float btga_effects_volume_setting();
 extern "C" void func_8009C524(std::uint8_t* rdram, recomp_context* ctx);
+
+extern "C" void func_80092C38(std::uint8_t*, recomp_context*);
+extern "C" void func_8007B190(std::uint8_t*, recomp_context*);
 
 namespace {
 std::int32_t effects_master_requested = 0x7FFF;
@@ -109,12 +114,76 @@ float read_guest_float(std::uint8_t* rdram, std::uint32_t address) {
     return std::bit_cast<float>(static_cast<std::uint32_t>(MEM_W(0, guest_address)));
 }
 
+std::atomic_uint32_t model_render_frame{0};
+thread_local bool inside_tank_draw = false;
+thread_local std::uint32_t cached_hull_frame = 0;
+thread_local std::uint32_t cached_hull_source = 0;
+thread_local gpr cached_hull = 0;
+
+const btga::HullMesh* replacement_hull() {
+    static const auto mesh = []() -> std::optional<btga::HullMesh> {
+        const char* path = std::getenv("BTGA_REPLACEMENT_HULL");
+        if (!path || !*path) return std::nullopt;
+        if (auto loaded = btga::load_hull_mesh(path)) return loaded;
+        std::fprintf(stderr, "BTGA_HULL original fallback: invalid or missing mesh\n");
+        return std::nullopt;
+    }();
+    return mesh ? &*mesh : nullptr;
+}
+
+extern "C" int btga_run_tank_draw(std::uint8_t* rdram, recomp_context* ctx) {
+    if (inside_tank_draw || !replacement_hull()) return 0;
+    inside_tank_draw = true;
+    func_80092C38(rdram, ctx);
+    inside_tank_draw = false;
+    return 1;
+}
+
+extern "C" void btga_model_draw_frame() {
+    model_render_frame.fetch_add(1, std::memory_order_relaxed);
+}
+
+extern "C" void btga_note_hull_submission(std::uint8_t* rdram, recomp_context* ctx) {
+    static std::atomic_uint remaining{12};
+    if (!replacement_hull() || remaining.load(std::memory_order_relaxed) == 0) return;
+    const auto address = static_cast<std::uint32_t>(ctx->r4);
+    if (!btga::is_hull_submission({rdram, n64_rdram_size}, address)) return;
+    unsigned budget = remaining.load(std::memory_order_relaxed);
+    while (budget && !remaining.compare_exchange_weak(budget, budget - 1,
+                                                       std::memory_order_relaxed)) {}
+    if (budget) {
+        std::fprintf(stderr, "BTGA_HULL submitted slot=1 frame=%u dl=%08x\n",
+                     model_render_frame.load(std::memory_order_relaxed), address);
+    }
+}
+
 extern "C" void btga_capture_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
     static btga::ModelCapture capture{btga::ModelCaptureConfig::from_environment()};
-    btga::observe_model_draw(rdram, static_cast<std::uint32_t>(ctx->r4),
-                             static_cast<std::uint32_t>(ctx->r6),
-                             static_cast<std::uint32_t>(ctx->r29),
-                             static_cast<std::uint32_t>(ctx->r7), capture);
+    const auto frame = model_render_frame.load(std::memory_order_relaxed);
+    const auto model = static_cast<std::uint32_t>(ctx->r4);
+    const auto object = static_cast<std::uint32_t>(ctx->r6);
+    const auto stack = static_cast<std::uint32_t>(ctx->r29);
+    const auto flags = static_cast<std::uint32_t>(ctx->r7);
+    btga::observe_model_draw(rdram, model, object, stack, flags, capture, frame);
+    if (!inside_tank_draw) return;
+    const auto* mesh = replacement_hull();
+    if (!mesh || !btga::is_hull_draw({rdram, n64_rdram_size}, model, object, stack, flags)) return;
+
+    if (cached_hull_frame != frame || cached_hull_source != model) {
+        cached_hull_frame = frame;
+        cached_hull_source = model;
+        cached_hull = 0;
+        // The translated leaf allocator advances the active graphics bank cursor.
+        // Keep the original draw registers and matrix available for fallback.
+        recomp_context allocation = *ctx;
+        allocation.r4 = (btga::hull_arena_words + 1) / 2;
+        func_8007B190(rdram, &allocation);
+        auto memory = std::span<std::uint8_t>{rdram, n64_rdram_size};
+        if (btga::write_hull_model(memory, static_cast<std::uint32_t>(allocation.r2), model, *mesh)) {
+            cached_hull = allocation.r2;
+        }
+    }
+    if (cached_hull) ctx->r4 = cached_hull;
 }
 
 extern "C" void btga_online_seed_step(std::uint8_t*, recomp_context* ctx) {

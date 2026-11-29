@@ -44,13 +44,13 @@ unsigned selected_model_lod(float x, float y, float view_x, float view_y,
     return 0U;
 }
 
-unsigned bounded_environment_number(const char* name, unsigned fallback, unsigned limit) {
+unsigned bounded_environment_number(const char* name, unsigned fallback, unsigned limit, bool allow_zero = false) {
     const char* value = std::getenv(name);
     if (!value) return fallback;
     unsigned parsed = 0;
     const std::string_view text{value};
     const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
-    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || parsed == 0) {
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || (!allow_zero && parsed == 0)) {
         return fallback;
     }
     return std::min(parsed, limit);
@@ -61,7 +61,10 @@ btga::ModelCaptureConfig btga::ModelCaptureConfig::from_environment() {
     ModelCaptureConfig config;
     if (const char* path = std::getenv("BTGA_MODEL_CAPTURE_PATH")) config.path = path;
     config.max_records = bounded_environment_number("BTGA_MODEL_CAPTURE_MAX_RECORDS", 128, 256);
-    config.max_frames = bounded_environment_number("BTGA_MODEL_CAPTURE_FRAMES", 300, 1800);
+    config.max_frames = bounded_environment_number("BTGA_MODEL_CAPTURE_FRAMES", 1200, 1800);
+    config.interval = bounded_environment_number("BTGA_MODEL_CAPTURE_INTERVAL", 30, 1800);
+    config.per_frame = bounded_environment_number("BTGA_MODEL_CAPTURE_PER_FRAME", 8, 32);
+    config.delay = bounded_environment_number("BTGA_MODEL_CAPTURE_DELAY", 0, 7200, true);
     if (const char* value = std::getenv("BTGA_MODEL_CAPTURE_SLOTS")) {
         std::string_view remaining{value};
         while (!remaining.empty() && config.slot_count < config.slots.size()) {
@@ -81,6 +84,8 @@ btga::ModelCaptureConfig btga::ModelCaptureConfig::from_environment() {
 btga::ModelCapture::ModelCapture(ModelCaptureConfig config) : config_(std::move(config)) {
     config_.max_records = std::clamp(config_.max_records, 1U, 256U);
     config_.max_frames = std::clamp(config_.max_frames, 1U, 1800U);
+    config_.interval = std::clamp(config_.interval, 1U, 1800U);
+    config_.per_frame = std::clamp(config_.per_frame, 1U, 32U);
     if (config_.path.empty()) return;
     output_.open(config_.path, std::ios::out | std::ios::trunc);
     if (!output_) {
@@ -88,7 +93,10 @@ btga::ModelCapture::ModelCapture(ModelCaptureConfig config) : config_(std::move(
         return;
     }
     output_ << "{\"type\":\"header\",\"version\":1,\"max_records\":"
-            << config_.max_records << ",\"max_frames\":" << config_.max_frames << "}\n";
+            << config_.max_records << ",\"max_frames\":" << config_.max_frames
+            << ",\"frame_source\":\"graphics_pool_reset\",\"interval\":" << config_.interval
+            << ",\"per_frame\":" << config_.per_frame << ",\"delay\":" << config_.delay
+            << ",\"commands_scope\":\"prefix_only\"}\n";
     output_.flush();
 }
 
@@ -102,10 +110,17 @@ bool btga::ModelCapture::full() const {
     return count_ >= config_.max_records;
 }
 
-bool btga::ModelCapture::accepts_frame(std::uint32_t frame) const {
+bool btga::ModelCapture::accepts_frame(std::uint32_t frame) {
     const std::lock_guard lock(mutex_);
-    return count_ < config_.max_records &&
-           (!started_ || frame - first_frame_ < config_.max_frames);
+    if (!started_) {
+        first_frame_ = frame;
+        started_ = true;
+    }
+    const auto elapsed = frame - first_frame_;
+    return count_ < config_.max_records && elapsed >= config_.delay &&
+           elapsed - config_.delay < config_.max_frames &&
+           (elapsed - config_.delay) % config_.interval == 0 &&
+           (last_sample_ != frame || sample_count_ < config_.per_frame);
 }
 
 bool btga::ModelCapture::accepts_slot(std::uint32_t slot) const {
@@ -123,7 +138,16 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
         first_frame_ = record.frame;
         started_ = true;
     }
-    if (count_ >= config_.max_records || record.frame - first_frame_ >= config_.max_frames) return false;
+    const auto elapsed = record.frame - first_frame_;
+    if (count_ >= config_.max_records || elapsed < config_.delay ||
+        elapsed - config_.delay >= config_.max_frames ||
+        (elapsed - config_.delay) % config_.interval != 0) return false;
+    if (last_sample_ != record.frame) {
+        last_sample_ = record.frame;
+        sample_count_ = 0;
+    }
+    if (sample_count_ >= config_.per_frame) return false;
+    ++sample_count_;
     output_ << "{\"type\":\"draw\",\"frame\":" << record.frame
             << ",\"model\":" << record.model << ",\"slot\":" << record.slot
             << ",\"transform\":" << record.transform
@@ -154,10 +178,8 @@ bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
 
 void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
                               std::uint32_t object, std::uint32_t stack,
-                              std::uint32_t render_flags, ModelCapture& capture) {
+                              std::uint32_t render_flags, ModelCapture& capture, std::uint32_t frame) {
     if (!capture.enabled() || !rdram) return;
-    const std::uint32_t frame = guest_word(rdram, 0x8021945CU);
-    if (!capture.accepts_frame(frame)) return;
     if (!guest_range(model, 16) || !guest_range(object, 64) || !guest_range(stack, 0x28)) return;
     const std::uint32_t lods = guest_word(rdram, model);
     if (!guest_range(lods, 8)) return;
@@ -168,7 +190,7 @@ void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
             break;
         }
     }
-    if (!capture.accepts_slot(slot)) return;
+    if (!capture.accepts_slot(slot) || !capture.accepts_frame(frame)) return;
     const std::uint8_t lod_mode = guest_byte(rdram, model + 12);
     const std::uint32_t mask = guest_word(rdram, stack + 0x14);
     const std::uint8_t player_count = std::min(guest_byte(rdram, 0x802194A5U),
