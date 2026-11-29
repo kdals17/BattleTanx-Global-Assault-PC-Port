@@ -1,0 +1,290 @@
+diff --git a/src/common/rt64_user_configuration.h b/src/common/rt64_user_configuration.h
+index 4857f22..0dba962 100644
+--- a/src/common/rt64_user_configuration.h
++++ b/src/common/rt64_user_configuration.h
+@@ -90,6 +90,7 @@ namespace RT64 {
+         double resolutionMultiplier;
+         int downsampleMultiplier;
+         Filtering filtering;
++        float presentationColorGrade = 0.0f;
+         AspectRatio aspectRatio;
+         double aspectTarget;
+         AspectRatio extAspectRatio;
+diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
+index 4e83f71..e917dd7 100644
+--- a/src/hle/rt64_application.cpp
++++ b/src/hle/rt64_application.cpp
+@@ -352,6 +352,7 @@ namespace RT64 {
+         presentExt.sharedResources = sharedQueueResources.get();
+         presentExt.shaderLibrary = shaderLibrary.get();
+         presentExt.createdGraphicsAPI = chosenGraphicsAPI;
++        presentExt.frameCallback = appConfig.frameCallback;
+         presentQueue->setup(presentExt);
+
+         // Configure the state to use all the created components.
+diff --git a/src/hle/rt64_application.h b/src/hle/rt64_application.h
+index 63d4089..501383c 100644
+--- a/src/hle/rt64_application.h
++++ b/src/hle/rt64_application.h
+@@ -40,6 +40,7 @@ namespace RT64 {
+         std::filesystem::path dataPath;
+         bool detectDataPath = true;
+         bool useConfigurationFile = true;
++        PresentQueue::FrameCallback frameCallback;
+     };
+
+     struct Application : public ApplicationWindow::Listener {
+diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
+index 8579695..50f9a89 100644
+--- a/src/hle/rt64_present_queue.cpp
++++ b/src/hle/rt64_present_queue.cpp
+@@ -100,6 +100,7 @@ namespace RT64 {
+         EnhancementConfiguration::Presentation::Mode presentationMode;
+         UserConfiguration::RefreshRate refreshRate;
+         UserConfiguration::Filtering filtering;
++        float colorGrade;
+         uint32_t viOriginalRate;
+         uint32_t targetRate;
+         {
+@@ -108,6 +109,7 @@ namespace RT64 {
+             presentationMode = ext.sharedResources->enhancementConfig.presentation.mode;
+             refreshRate = ext.sharedResources->userConfig.refreshRate;
+             filtering = ext.sharedResources->userConfig.filtering;
++            colorGrade = ext.sharedResources->userConfig.presentationColorGrade;
+             viOriginalRate = ext.sharedResources->viOriginalRate;
+             targetRate = ext.sharedResources->targetRate;
+         }
+@@ -296,6 +298,7 @@ namespace RT64 {
+             }
+
+             uint32_t swapChainIndex = 0;
++            uint32_t sourceWidth = 0, sourceHeight = 0;
+             const bool presentFrame = (i < framesToPresent) && swapChainValid;
+             if (presentFrame) {
+                 swapChainValid = ext.swapChain->acquireTexture(acquiredSemaphore.get(), &swapChainIndex);
+@@ -319,6 +322,7 @@ namespace RT64 {
+                     renderParams.resolutionScale = colorTarget->resolutionScale;
+                     renderParams.downsamplingScale = 1;
+                     renderParams.filtering = filtering;
++                    renderParams.colorGrade = colorGrade;
+                     renderParams.vi = &present.screenVI;
+
+                     const bool useDownsampling = (colorTarget->downsampleMultiplier > 1);
+@@ -341,6 +345,8 @@ namespace RT64 {
+                 commandList->clearColor();
+
+                 if (renderParams.texture != nullptr) {
++                    sourceWidth = renderParams.textureWidth;
++                    sourceHeight = renderParams.textureHeight;
+                     commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(renderParams.texture, RenderTextureLayout::SHADER_READ));
+                     viRenderer->render(renderParams);
+                 }
+@@ -398,6 +404,11 @@ namespace RT64 {
+                 RenderCommandSemaphore *waitSemaphore = drawSemaphore.get();
+                 presentTimestamp = Timer::current();
+                 swapChainValid = ext.swapChain->present(swapChainIndex, &waitSemaphore, 1);
++                if (ext.frameCallback) {
++                    ext.frameCallback({ ext.swapChain->getWidth(), ext.swapChain->getHeight(),
++                        sourceWidth, sourceHeight, viOriginalRate, targetRate,
++                        targetManager.multisampling.sampleCount, i > 0, swapChainValid });
++                }
+                 presentProfiler.logAndRestart();
+             }
+         }
+diff --git a/src/hle/rt64_present_queue.h b/src/hle/rt64_present_queue.h
+index 7bec992..0d37180 100644
+--- a/src/hle/rt64_present_queue.h
++++ b/src/hle/rt64_present_queue.h
+@@ -4,6 +4,8 @@
+
+ #pragma once
+
++#include <functional>
++
+ #include "common/rt64_profiling_timer.h"
+ #include "gui/rt64_inspector.h"
+ #include "render/rt64_vi_renderer.h"
+@@ -18,6 +20,15 @@ namespace RT64 {
+     struct WorkloadQueue;
+
+     struct PresentQueue {
++        struct FrameSample {
++            uint32_t outputWidth, outputHeight;
++            uint32_t sourceWidth, sourceHeight;
++            uint32_t inputRate, targetRate, samples;
++            bool extraPresent;
++            bool submitted;
++        };
++        using FrameCallback = std::function<void(const FrameSample &)>;
++
+         struct External {
+             ApplicationWindow *appWindow = nullptr;
+             RenderDevice *device = nullptr;
+@@ -27,6 +38,7 @@ namespace RT64 {
+             SharedQueueResources *sharedResources = nullptr;
+             const ShaderLibrary *shaderLibrary = nullptr;
+             UserConfiguration::GraphicsAPI createdGraphicsAPI = UserConfiguration::GraphicsAPI::OptionCount;
++            FrameCallback frameCallback;
+         };
+
+         External ext;
+diff --git a/src/render/rt64_texture_cache.cpp b/src/render/rt64_texture_cache.cpp
+index 35dd269..7bb8d4e 100644
+--- a/src/render/rt64_texture_cache.cpp
++++ b/src/render/rt64_texture_cache.cpp
+@@ -1312,7 +1312,9 @@ namespace RT64 {
+
+     bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
+         std::unique_lock lock(textureMapMutex);
+-        return textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
++        const bool found = textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
++        if (found && textureReplaced) replacementUses.fetch_add(1, std::memory_order_relaxed);
++        return found;
+     }
+
+     bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex) {
+diff --git a/src/render/rt64_texture_cache.h b/src/render/rt64_texture_cache.h
+index 9131697..b018554 100644
+--- a/src/render/rt64_texture_cache.h
++++ b/src/render/rt64_texture_cache.h
+@@ -152,6 +152,7 @@ namespace RT64 {
+     };
+
+     struct TextureCache {
++        std::atomic<uint64_t> replacementUses{0};
+         struct StreamDescription {
+             uint32_t fileSystemIndex = 0;
+             std::string relativePath;
+diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
+index d597d75..fc46c14 100644
+--- a/src/render/rt64_vi_renderer.cpp
++++ b/src/render/rt64_vi_renderer.cpp
+@@ -78,6 +78,7 @@ namespace RT64 {
+         pushConstants.videoResolution = fbHdRegion;
+         pushConstants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
+         pushConstants.gamma = p.vi->gamma();
++        pushConstants.colorGrade = p.colorGrade;
+
+         p.commandList->setPipeline(shader->pipeline.get());
+         p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
+diff --git a/src/render/rt64_vi_renderer.h b/src/render/rt64_vi_renderer.h
+index 9e83151..bc8d738 100644
+--- a/src/render/rt64_vi_renderer.h
++++ b/src/render/rt64_vi_renderer.h
+@@ -27,6 +27,7 @@ namespace RT64 {
+             uint32_t textureWidth = 0;
+             uint32_t textureHeight = 0;
+             UserConfiguration::Filtering filtering = UserConfiguration::Filtering::Linear;
++            float colorGrade = 0.0f;
+             const VI *vi = nullptr;
+         };
+
+diff --git a/src/shaders/VideoInterfacePS.hlsl b/src/shaders/VideoInterfacePS.hlsl
+index 065a701..b4718d8 100644
+--- a/src/shaders/VideoInterfacePS.hlsl
++++ b/src/shaders/VideoInterfacePS.hlsl
+@@ -16,6 +16,17 @@ float4 SampleInput(float2 uv) {
+     float2 outsideBorder = step(LowerRight - HalfPixel, uv);
+     float4 sampledColor = gInput.SampleLevel(gSampler, clamp(uv, HalfPixel, LowerRight - HalfPixel), 0);
+     float4 gammaCorrectedColor = pow(sampledColor, gConstants.gamma);
++    if (gConstants.colorGrade > 0.0f) {
++        const float3 source = saturate(gammaCorrectedColor.rgb);
++        const float luminance = dot(source, float3(0.2126f, 0.7152f, 0.0722f));
++        const float shadow = 1.0f - smoothstep(0.05f, 0.6f, luminance);
++        const float highlight = smoothstep(0.36f, 0.94f, luminance);
++        const float3 tint = 1.0f + shadow * float3(-0.13f, 0.035f, 0.12f)
++            + highlight * float3(0.07f, 0.025f, -0.08f);
++        const float3 contrast = source + 0.55f * source * (1.0f - source) * (source - 0.42f);
++        const float3 graded = saturate((luminance + 1.08f * (contrast - luminance)) * tint);
++        gammaCorrectedColor.rgb = lerp(source, graded, gConstants.colorGrade);
++    }
+     gammaCorrectedColor.rgb *= max(1.0f - outsideBorder.x - outsideBorder.y, 0.0f);
+     gammaCorrectedColor.a = 1.0f;
+     return gammaCorrectedColor;
+diff --git a/src/shared/rt64_video_interface.h b/src/shared/rt64_video_interface.h
+index b51cf09..b898239 100644
+--- a/src/shared/rt64_video_interface.h
++++ b/src/shared/rt64_video_interface.h
+@@ -13,6 +13,7 @@ namespace interop {
+         float2 videoResolution;
+         float2 textureResolution;
+         float gamma;
++        float colorGrade;
+     };
+ #ifdef HLSL_CPU
+ };
+diff --git a/src/hle/rt64_rdp_tmem.cpp b/src/hle/rt64_rdp_tmem.cpp
+index 6051f4e..43b4adf 100644
+--- a/src/hle/rt64_rdp_tmem.cpp
++++ b/src/hle/rt64_rdp_tmem.cpp
+@@ -66,6 +66,10 @@ namespace RT64 {
+     }
+
+     void TextureManager::dumpTexture(uint64_t hash, State *state, const LoadTile &loadTile, uint16_t width, uint16_t height, uint32_t tlut) {
++        if (state->dumpTileMetadataOnly &&
++            (dumpedSet.size() >= 1024 || width == 0 || height == 0 || width > 256 || height > 256 || loadTile.line == 0)) {
++            return;
++        }
+         if (dumpedSet.find(hash) != dumpedSet.end()) {
+             return;
+         }
+@@ -84,6 +88,17 @@ namespace RT64 {
+             dumpTmemStream.close();
+         }
+
++        // Native RT64 bindings only need TMEM and tile metadata.
++        const std::filesystem::path dumpTilePath = state->dumpingTexturesDirectory / (std::string(baseName) + ".tile.json");
++        std::ofstream dumpTileStream(dumpTilePath);
++        if (dumpTileStream.is_open()) {
++            const LoadTLUT format = tlut == G_TT_RGBA16 ? LoadTLUT::RGBA16 :
++                (tlut == G_TT_IA16 ? LoadTLUT::IA16 : LoadTLUT::None);
++            const json jroot = { {"tile", loadTile}, {"width", width}, {"height", height}, {"tlut", format} };
++            dumpTileStream << std::setw(4) << jroot << std::endl;
++        }
++        if (state->dumpTileMetadataOnly) return;
++
+         // Dump the RDRAM last loaded into the TMEM address pointed to by the tile. Required for generating hashes used by Rice.
+         const LoadOperation &loadOp = state->rdp->rice.lastLoadOpByTMEM[loadTile.tmem];
+         uint32_t rdramStart = loadOp.texture.address;
+@@ -164,29 +179,7 @@ namespace RT64 {
+             }
+         }
+
+-        // Dump the parameters of the tile into a JSON file.
+-        std::filesystem::path dumpTilePath = state->dumpingTexturesDirectory / (std::string(baseName) + ".tile.json");
+-        std::ofstream dumpTileStream(dumpTilePath);
+-        if (dumpTileStream.is_open()) {
+-            json jroot;
+-            jroot["tile"] = loadTile;
+-            jroot["width"] = width;
+-            jroot["height"] = height;
+-
+-            // Serialize the TLUT into an enum instead.
+-            if (tlut == G_TT_RGBA16) {
+-                jroot["tlut"] = LoadTLUT::RGBA16;
+-            }
+-            else if (tlut == G_TT_IA16) {
+-                jroot["tlut"] = LoadTLUT::IA16;
+-            }
+-            else {
+-                jroot["tlut"] = LoadTLUT::None;
+-            }
+
+-            dumpTileStream << std::setw(4) << jroot << std::endl;
+-            dumpTileStream.close();
+-        }
+     }
+
+     void TextureManager::removeHashes(const std::vector<uint64_t> &hashes) {
+diff --git a/src/hle/rt64_state.h b/src/hle/rt64_state.h
+index cded4ca..6995c74 100644
+--- a/src/hle/rt64_state.h
++++ b/src/hle/rt64_state.h
+@@ -115,6 +115,7 @@ namespace RT64 {
+         ProfilingTimer screenCpuProfiler = ProfilingTimer(120);
+         ProfilingTimer viChangedProfiler = ProfilingTimer(120);
+         std::filesystem::path dumpingTexturesDirectory;
++        bool dumpTileMetadataOnly = false;
+         bool configurationSaveQueued = false;
+         uint64_t workloadId = 0;
+         uint64_t presentId = 0;

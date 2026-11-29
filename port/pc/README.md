@@ -14,6 +14,9 @@ the repository's Releases page. This remains development software: in-game
 save-flow validation, long-session stability, every game mode, and
 representative GPU/controller combinations still need broader validation.
 
+For the Linux 1440p modernization preset, campaign benchmark and local
+texture-pack workflow, see the [MOD-011 alpha guide](../../docs/MOD-011-MODERNIZED-ALPHA.md).
+
 ## Run a Windows release
 
 1. Download and extract the Windows x64 ZIP from the repository's

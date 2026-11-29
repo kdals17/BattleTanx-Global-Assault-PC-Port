@@ -1,0 +1,137 @@
+{
+  "format": "BTGA-MESH 2",
+  "source": "cinder.glb",
+  "profile": "enhanced",
+  "target": "healthy M1A1",
+  "axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X"
+  },
+  "turret_runtime_pivot": [
+    0,
+    0,
+    0
+  ],
+  "source_pivot_blender": [
+    0.0,
+    -0.3400000035762787,
+    1.0399999618530273
+  ],
+  "arena_bytes": 13088,
+  "textures": [],
+  "warnings": [],
+  "components": {
+    "turret": {
+      "bounds": [
+        [
+          -22,
+          26,
+          -28
+        ],
+        [
+          21,
+          43,
+          84
+        ]
+      ],
+      "vertices": 100,
+      "triangles": 144,
+      "batches": 4,
+      "uploaded_vertices": 104,
+      "arena_bytes": 3040,
+      "colors": 4,
+      "collapsed_triangles": 0,
+      "slot": 0,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Mint optical glass",
+        "Slate sand composite"
+      ]
+    },
+    "hull": {
+      "bounds": [
+        [
+          -28,
+          3,
+          -73
+        ],
+        [
+          28,
+          27,
+          69
+        ]
+      ],
+      "vertices": 104,
+      "triangles": 140,
+      "batches": 4,
+      "uploaded_vertices": 112,
+      "arena_bytes": 3136,
+      "colors": 5,
+      "collapsed_triangles": 0,
+      "slot": 1,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Mint optical glass",
+        "Slate sand composite",
+        "Warm identification enamel"
+      ]
+    },
+    "left_track": {
+      "bounds": [
+        [
+          22,
+          0,
+          -73
+        ],
+        [
+          35,
+          15,
+          67
+        ]
+      ],
+      "vertices": 104,
+      "triangles": 180,
+      "batches": 4,
+      "uploaded_vertices": 112,
+      "arena_bytes": 3456,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 2,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Track rubber"
+      ]
+    },
+    "right_track": {
+      "bounds": [
+        [
+          -35,
+          0,
+          -73
+        ],
+        [
+          -22,
+          15,
+          67
+        ]
+      ],
+      "vertices": 104,
+      "triangles": 180,
+      "batches": 4,
+      "uploaded_vertices": 112,
+      "arena_bytes": 3456,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 3,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Track rubber"
+      ]
+    }
+  }
+}

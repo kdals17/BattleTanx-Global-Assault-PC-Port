@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Run a local benchmark and package a path-free MOD-011 summary."""
+
+import argparse
+import csv
+import json
+import math
+import re
+import statistics
+import subprocess
+import threading
+import time
+import zipfile
+from collections import Counter
+from pathlib import Path
+
+
+def number(path):
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def cpu_ticks():
+    try:
+        fields = Path("/proc/stat").read_text().splitlines()[0].split()
+        # guest and guest_nice are already part of the first eight fields.
+        ticks = list(map(int, fields[1:9]))
+        return sum(ticks), sum(ticks) - ticks[3] - ticks[4]
+    except (OSError, IndexError, ValueError):
+        return None, None
+
+
+def gpu_counters():
+    result = {}
+    for busy in Path("/sys/class/drm").glob("card*/device/gpu_busy_percent"):
+        if re.fullmatch(r"card[0-9]+", busy.parent.parent.name):
+            identity = busy.parent.resolve().name
+            if re.fullmatch(r"[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", identity):
+                result[identity] = busy
+    return result
+
+
+def collect(output, launch):
+    gpu_paths = gpu_counters()
+    with (output / "game.log").open("w", encoding="utf-8") as log, (
+        output / "utilization.csv"
+    ).open("w", newline="", encoding="utf-8") as metrics:
+        writer = csv.writer(metrics)
+        writer.writerow(("time_us", "cpu_total", "cpu_busy", *gpu_paths))
+        with subprocess.Popen(launch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace") as process:
+            def read_log():
+                for line in process.stdout:
+                    log.write(line)
+                    if line.startswith(("BTGA_VIDEO benchmark ", "BTGA_VIDEO texture capture ")):
+                        print(line.removeprefix("BTGA_VIDEO ").strip().capitalize(), flush=True)
+
+            reader = threading.Thread(target=read_log)
+            reader.start()
+            try:
+                while process.poll() is None:
+                    now = time.monotonic_ns() // 1000
+                    writer.writerow((now, *cpu_ticks(), *(number(p) for p in gpu_paths.values())))
+                    try:
+                        process.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        continue
+            except KeyboardInterrupt:
+                process.terminate()
+                process.wait()
+            finally:
+                reader.join()
+    return process.returncode if process.returncode >= 0 else 128 - process.returncode
+
+
+def rows(path, columns):
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8") as stream:
+        parsed = []
+        for row in csv.DictReader(stream):
+            try:
+                parsed.append({key: int(row[key]) for key in columns})
+            except (ValueError, KeyError, TypeError):
+                continue  # A forcibly closed process can leave a partial row.
+    return parsed
+
+
+def describe_frames(frames):
+    visible = [f for f in frames if f["submitted"] and f["source_w"] and f["source_h"]]
+    summary = {"successful_visible_presents": len(visible),
+               "unsuccessful_presents": sum(not f["submitted"] for f in frames),
+               "extra_presents": sum(f["extra"] for f in visible)}
+    if len(visible) < 2:
+        return summary, None
+    first, last = visible[0], visible[-1]
+    intervals = [(b["time_us"] - a["time_us"]) / 1000 for a, b in zip(visible, visible[1:])]
+    elapsed = (last["time_us"] - first["time_us"]) / 1e6
+    if elapsed <= 0:
+        return summary, None
+    slow = sorted(intervals, reverse=True)[:math.ceil(len(intervals) * .01)]
+    sizes = Counter((x["source_w"], x["source_h"], x["output_w"], x["output_h"]) for x in visible)
+    summary.update({
+        "duration_seconds": round(elapsed, 2),
+        "presentation_fps": round(len(intervals) / elapsed, 2),
+        "mean_frametime_ms": round(statistics.mean(intervals), 2),
+        "median_frametime_ms": round(statistics.median(intervals), 2),
+        "slowest_1_percent_fps": round(1000 / statistics.mean(slow), 2),
+        "worst_frametime_ms": round(max(intervals), 2),
+        "vi_events_per_second": round(((last["vi"] - first["vi"]) % 2**32) / elapsed, 2),
+        "guest_update_calls_per_second": round(((last["game_updates"] - first["game_updates"]) % 2**32) / elapsed, 2),
+        "replacement_texture_lookups": last["replacement_uses"] - first["replacement_uses"],
+        "rt64_input_rates_hz": dict(Counter(x["input_hz"] for x in visible)),
+        "rt64_target_rates_hz": dict(Counter(x["target_hz"] for x in visible)),
+        "effective_msaa_samples": dict(Counter(x["msaa"] for x in visible)),
+        "presented_textures": [
+            {"source": [sw, sh], "output": [ow, oh], "frames": count}
+            for (sw, sh, ow, oh), count in sizes.most_common(8)
+        ],
+    })
+    return summary, (first["time_us"], last["time_us"])
+
+
+def describe_utilization(path, bounds):
+    if not path.is_file() or bounds is None:
+        return {}
+    with path.open(newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        devices = [key for key in reader.fieldnames or () if re.fullmatch(r"[0-9a-f:.]+", key)]
+        try:
+            scoped = [row for row in reader if bounds[0] <= int(row["time_us"]) <= bounds[1]]
+        except (KeyError, ValueError, TypeError):
+            return {}
+    gpu = {device: [int(row[device]) for row in scoped if (row.get(device) or "").isdigit()]
+           for device in devices}
+    usage = {"amd_gpu_busy_percent_by_pci": {device: round(statistics.mean(samples), 2)
+                                             for device, samples in gpu.items() if samples}}
+    cpu = [(int(r["cpu_total"]), int(r["cpu_busy"])) for r in scoped
+           if (r.get("cpu_total") or "").isdigit() and (r.get("cpu_busy") or "").isdigit()]
+    if len(cpu) > 1 and cpu[-1][0] > cpu[0][0]:
+        usage["system_cpu_busy_percent"] = round(100 * (cpu[-1][1] - cpu[0][1]) /
+                                                 (cpu[-1][0] - cpu[0][0]), 2)
+    return usage
+
+
+def describe_log(path):
+    counts = Counter()
+    settings = []
+    sampled_components = set()
+    stopped = False
+    if path.is_file():
+        with path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                if line.startswith("BTGA_QUEUE "):
+                    try:
+                        event = json.loads(line.removeprefix("BTGA_QUEUE "))
+                        if event.get("slot") in range(4):
+                            sampled_components.add(("turret", "hull", "left_track", "right_track")[event["slot"]])
+                    except (ValueError, TypeError):
+                        pass
+                elif match := re.fullmatch(r"BTGA_VIDEO settings (scale=[0-9.]+ aspect=[0-9a-z_:]+ target=\d+ "
+                                           r"requested_msaa=\d+ vsync=[01] grade=[0-9.]+ filter=[0-2] three_point=[01])\s*", line):
+                    settings.append(dict(kv.split("=") for kv in match[1].split()))
+                elif match := re.fullmatch(r"BTGA_VIDEO texture_packs_loaded=(\d+)\s*", line):
+                    counts["last_reported_pack_count"] = int(match[1])
+                elif "fallback" in line and line.startswith(("BTGA_HULL ", "BTGA_VEHICLE ")):
+                    counts["sampled_vehicle_fallbacks"] += 1
+                    if match := re.search(r"\breason=([a-z_]+)\s*$", line):
+                        counts[f"fallback_{match[1]}"] += 1
+                elif line.startswith(("BTGA_VIDEO texture pack load failed", "BTGA_VIDEO launch texture pack missing",
+                                      "JSON parsing error:", "Failed to load file system as")):
+                    counts["texture_pack_errors"] += 1
+                elif line.startswith("BTGA_VIDEO benchmark stopped"):
+                    stopped = True
+                elif re.match(r"^(RT64 renderer setup failed|Failed to create swap chain|Vulkan error:)", line):
+                    counts["renderer_errors"] += 1
+    return settings, sorted(sampled_components), dict(counts), stopped
+
+
+def bundle(directory, preset, vehicle, status):
+    frames = rows(directory / "frames.csv",
+                  ("time_us", "output_w", "output_h", "source_w", "source_h", "input_hz", "target_hz",
+                   "msaa", "extra", "submitted", "vi", "game_updates", "replacement_uses"))
+    render, bounds = describe_frames(frames)
+    settings, sampled, events, stopped = describe_log(directory / "game.log")
+    utilization = describe_utilization(directory / "utilization.csv", bounds)
+    summary = {"format": "BTGA benchmark 1", "preset": preset, "requested_vehicle": vehicle,
+               "process_exit_status": status, "benchmark_stopped_with_f9": stopped,
+               "render": render, "utilization": utilization,
+               "settings": settings, "sampled_vehicle_components": sampled, "events": events}
+    (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    lines = [f"MOD-011 · {preset} · process exit {status}"]
+    if bounds:
+        mode = render["presented_textures"][0]
+        source, output = ("×".join(map(str, mode[key])) for key in ("source", "output"))
+        lines.extend([
+            f"{render['duration_seconds']} s · {render['presentation_fps']} FPS · "
+            f"1% low {render['slowest_1_percent_fps']} FPS · "
+            f"{render['median_frametime_ms']} ms median",
+            f"Most frequent internal texture {source} · output {output} · "
+            f"{render['extra_presents']} extra presents",
+            f"{render['vi_events_per_second']} VI/s · {render['guest_update_calls_per_second']} guest updates/s",
+            f"Texture replacement uses {render['replacement_texture_lookups']} · "
+            f"vehicle samples {', '.join(sampled) or 'none'}",
+        ])
+    else:
+        lines.append("No timed gameplay interval. Press F9 twice during gameplay to measure it.")
+    if bounds and not stopped:
+        lines.append("Capture ended without the F9 stop marker.")
+    if "system_cpu_busy_percent" in utilization:
+        lines.append(f"System CPU busy {utilization['system_cpu_busy_percent']}%")
+    for device, percent in utilization.get("amd_gpu_busy_percent_by_pci", {}).items():
+        lines.append(f"GPU {device} busy {percent}%")
+    (directory / "summary.txt").write_text("\n".join(lines) + "\n")
+    destination = directory / "benchmark.zip"
+    with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for filename in ("summary.json", "summary.txt"):
+            archive.write(directory / filename, filename)
+    print("\n".join(lines))
+    print(f"Bundle {destination}")
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("preset", choices=("modern", "performance", "original"))
+    parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original"))
+    parser.add_argument("launch", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if not args.launch:
+        parser.error("missing game launch command")
+    status = collect(args.directory, args.launch)
+    bundle(args.directory, args.preset, args.vehicle, status)
+    raise SystemExit(status)
+
+
+if __name__ == "__main__":
+    main()

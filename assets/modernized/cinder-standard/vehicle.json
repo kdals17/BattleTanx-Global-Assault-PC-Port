@@ -1,0 +1,134 @@
+{
+  "format": "BTGA-MESH 2",
+  "source": "cinder.glb",
+  "profile": "standard",
+  "target": "healthy M1A1",
+  "axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X"
+  },
+  "turret_runtime_pivot": [
+    0,
+    0,
+    0
+  ],
+  "source_pivot_blender": [
+    0.0,
+    -0.3400000035762787,
+    1.0399999618530273
+  ],
+  "arena_bytes": 8368,
+  "textures": [],
+  "warnings": [],
+  "components": {
+    "turret": {
+      "bounds": [
+        [
+          -22,
+          26,
+          -28
+        ],
+        [
+          21,
+          43,
+          84
+        ]
+      ],
+      "vertices": 72,
+      "triangles": 96,
+      "batches": 3,
+      "uploaded_vertices": 72,
+      "arena_bytes": 2136,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 0,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Slate sand composite"
+      ]
+    },
+    "hull": {
+      "bounds": [
+        [
+          -28,
+          3,
+          -73
+        ],
+        [
+          28,
+          27,
+          69
+        ]
+      ],
+      "vertices": 72,
+      "triangles": 92,
+      "batches": 3,
+      "uploaded_vertices": 80,
+      "arena_bytes": 2232,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 1,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Slate sand composite"
+      ]
+    },
+    "left_track": {
+      "bounds": [
+        [
+          22,
+          0,
+          -73
+        ],
+        [
+          35,
+          15,
+          67
+        ]
+      ],
+      "vertices": 56,
+      "triangles": 96,
+      "batches": 2,
+      "uploaded_vertices": 64,
+      "arena_bytes": 2000,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 2,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Track rubber"
+      ]
+    },
+    "right_track": {
+      "bounds": [
+        [
+          -35,
+          0,
+          -73
+        ],
+        [
+          -22,
+          15,
+          67
+        ]
+      ],
+      "vertices": 56,
+      "triangles": 96,
+      "batches": 2,
+      "uploaded_vertices": 64,
+      "arena_bytes": 2000,
+      "colors": 3,
+      "collapsed_triangles": 0,
+      "slot": 3,
+      "materials": [
+        "Blue-black steel",
+        "Burnt orange ceramic",
+        "Track rubber"
+      ]
+    }
+  }
+}

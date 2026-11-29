@@ -2,7 +2,9 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace btga {
 
@@ -20,6 +22,11 @@ enum class AspectRatioMode {
     Ratio21x9,
     Ratio32x9,
 };
+
+enum class PresentationFilter { Nearest, Linear, Pixel };
+enum class PresentationPreset { Original, Modern, Performance };
+
+std::optional<PresentationPreset> presentation_preset(std::string_view name);
 
 struct PlayerSettings {
     float deadzone = 0.15F;
@@ -71,7 +78,7 @@ struct ControllerBindings {
 };
 
 struct PcSettings {
-    static constexpr int current_version = 10;
+    static constexpr int current_version = 11;
     static constexpr std::size_t recent_rom_capacity = 5;
 
     int version = current_version;
@@ -83,6 +90,9 @@ struct PcSettings {
     bool vsync = true;
     int frame_limit = 0;
     int antialiasing = 0;
+    PresentationFilter presentation_filter = PresentationFilter::Pixel;
+    bool three_point_filtering = true;
+    float color_grade = 0.0F;
     float master_volume = 1.0F;
     float music_volume = 1.0F;
     float effects_volume = 1.0F;
@@ -103,6 +113,7 @@ struct PcSettings {
     void save(const std::filesystem::path& path) const;
     void remember_rom(const std::filesystem::path& path);
     void validate();
+    void apply_presentation_preset(PresentationPreset preset);
 };
 
 std::filesystem::path pc_user_data_directory();

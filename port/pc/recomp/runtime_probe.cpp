@@ -339,10 +339,12 @@ void poll_input() {
         const std::lock_guard lock(input_settings_mutex);
         if (btga::renderer::consume_settings_update(pc_settings)) configure_keyboard();
         SDL_PumpEvents();
+        bool devices_changed = false;
         for (auto& gamepad : gamepads) {
             if (gamepad && !SDL_GameControllerGetAttached(gamepad)) {
                 SDL_GameControllerClose(gamepad);
                 gamepad = nullptr;
+                devices_changed = true;
             }
         }
         for (int device = 0; device < SDL_NumJoysticks(); ++device) {
@@ -359,9 +361,19 @@ void poll_input() {
             for (auto& gamepad : gamepads) {
                 if (!gamepad) {
                     gamepad = SDL_GameControllerOpen(device);
+                    devices_changed |= gamepad != nullptr;
                     break;
                 }
             }
+        }
+        if (devices_changed) {
+            std::array<std::string, max_controllers> names;
+            for (std::size_t slot = 0; slot < gamepads.size(); ++slot) {
+                if (gamepads[slot]) {
+                    if (const char* name = SDL_GameControllerName(gamepads[slot])) names[slot] = name;
+                }
+            }
+            btga::renderer::update_controller_names(std::move(names));
         }
     }
     int online_slot = -1;
@@ -761,6 +773,14 @@ void drive_headless_runtime(void*) {
                 event.key.keysym.scancode == SDL_SCANCODE_F10) {
                 btga::renderer::toggle_settings_overlay();
             }
+            if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                event.key.keysym.scancode == SDL_SCANCODE_F9) {
+                btga::renderer::toggle_benchmark_capture();
+            }
+            if (event.type == SDL_KEYDOWN && !event.key.repeat &&
+                event.key.keysym.scancode == SDL_SCANCODE_F8) {
+                btga::renderer::toggle_private_texture_capture();
+            }
         }
     }
 #endif
@@ -929,7 +949,29 @@ int runtime_main(int argc, char** argv) {
     }
     const std::filesystem::path config_path = btga::pc_user_data_directory();
     std::filesystem::create_directories(config_path);
-    const std::filesystem::path settings_path = config_path / "settings.ini";
+    const auto legacy_settings_path = config_path / "settings.ini";
+    auto settings_path = legacy_settings_path;
+    const char* preset_name = std::getenv("BTGA_PRESENTATION_PRESET");
+    if (preset_name && *preset_name) {
+        const auto preset = btga::presentation_preset(preset_name);
+        if (!preset) {
+            std::cerr << "Unknown presentation preset. Use original, modern or performance.\n";
+            return 2;
+        }
+        settings_path = config_path / (std::string{"settings-"} + preset_name + ".ini");
+        if (!std::filesystem::exists(settings_path)) {
+            pc_settings = btga::PcSettings::load(legacy_settings_path);
+            pc_settings.apply_presentation_preset(*preset);
+            if (*preset != btga::PresentationPreset::Original) {
+                for (auto& controller : pc_settings.controllers) {
+                    if (controller.button_z == btga::ControllerBindings{}.button_z) {
+                        controller.button_z = "right_trigger";
+                    }
+                }
+            }
+            pc_settings.save(settings_path);
+        }
+    }
     pc_settings = btga::PcSettings::load(settings_path);
     if (!std::filesystem::exists(settings_path)) pc_settings.save(settings_path);
 
@@ -1236,7 +1278,7 @@ int runtime_main(int argc, char** argv) {
             return 1;
         }
         configure_keyboard();
-        std::uint32_t window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+        std::uint32_t window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
         if (headless_online && std::getenv("BTGA_HEADLESS_VISIBLE") == nullptr) {
             window_flags |= SDL_WINDOW_HIDDEN;
         }
@@ -1272,7 +1314,8 @@ int runtime_main(int argc, char** argv) {
     if (play || headless_online) {
         const bool rendererless_online =
             headless_online && std::getenv("BTGA_HEADLESS_VISIBLE") == nullptr;
-        btga::renderer::configure_rt64(pc_settings, config_path, rendererless_online);
+        btga::renderer::configure_rt64(pc_settings, config_path, settings_path, vi_events,
+                                      rendererless_online);
         selected_window = interactive_window_handle();
         if (!headless_online) {
             selected_queue_samples = queue_audio;

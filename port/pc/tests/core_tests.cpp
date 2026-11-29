@@ -1868,12 +1868,17 @@ int main() {
     CHECK(!settings.mod_independent_turret);
     CHECK(settings.mouse_turret_sensitivity == 1.0F);
     CHECK(settings.texture_packs_enabled);
+    CHECK(settings.presentation_filter == btga::PresentationFilter::Pixel);
+    CHECK(settings.three_point_filtering && settings.color_grade == 0.0F);
     settings.window_mode = btga::WindowMode::Borderless;
     settings.window_width = 2560;
     settings.window_height = 1440;
     settings.aspect_ratio = btga::AspectRatioMode::Ratio21x9;
     settings.render_scale = 2.0F;
     settings.antialiasing = 4;
+    settings.presentation_filter = btga::PresentationFilter::Linear;
+    settings.three_point_filtering = false;
+    settings.color_grade = 0.75F;
     settings.master_volume = 0.625F;
     settings.music_volume = 0.5F;
     settings.effects_volume = 0.75F;
@@ -1899,6 +1904,8 @@ int main() {
     CHECK(loaded.window_width == 2560 && loaded.window_height == 1440);
     CHECK(loaded.aspect_ratio == btga::AspectRatioMode::Ratio21x9);
     CHECK(loaded.render_scale == 2.0F && loaded.antialiasing == 4);
+    CHECK(loaded.presentation_filter == btga::PresentationFilter::Linear);
+    CHECK(!loaded.three_point_filtering && loaded.color_grade == 0.75F);
     CHECK(loaded.master_volume == 0.625F);
     CHECK(loaded.music_volume == 0.5F);
     CHECK(loaded.effects_volume == 0.75F);
@@ -1947,6 +1954,23 @@ int main() {
     invalid_enum.aspect_ratio = static_cast<btga::AspectRatioMode>(99);
     invalid_enum.validate();
     CHECK(invalid_enum.aspect_ratio == btga::AspectRatioMode::Original);
+
+    auto preset = loaded;
+    CHECK(!btga::presentation_preset("../modern"));
+    preset.apply_presentation_preset(*btga::presentation_preset("modern"));
+    CHECK(preset.window_mode == btga::WindowMode::Borderless);
+    CHECK(preset.window_width == 2560 && preset.window_height == 1440);
+    CHECK(preset.aspect_ratio == btga::AspectRatioMode::Ratio16x9);
+    CHECK(preset.render_scale == 6.0F && preset.frame_limit == 60 && preset.antialiasing == 2);
+    CHECK(preset.color_grade > 0.0F && !preset.three_point_filtering && preset.texture_packs_enabled);
+    CHECK(!preset.mod_extended_visibility && !preset.mod_independent_turret);
+    CHECK(preset.master_volume == loaded.master_volume && preset.keyboard.button_a == "Space");
+    preset.apply_presentation_preset(*btga::presentation_preset("performance"));
+    CHECK(preset.render_scale == 3.0F && preset.frame_limit == 60 && preset.antialiasing == 0);
+    preset.apply_presentation_preset(*btga::presentation_preset("original"));
+    CHECK(preset.aspect_ratio == btga::AspectRatioMode::Original);
+    CHECK(preset.render_scale == 1.0F && preset.frame_limit == 0 && preset.antialiasing == 0);
+    CHECK(preset.color_grade == 0.0F && preset.three_point_filtering && !preset.texture_packs_enabled);
 
     const std::filesystem::path texture_dir = settings_dir / "texture-packs";
     std::filesystem::create_directories(texture_dir / "City Remaster");

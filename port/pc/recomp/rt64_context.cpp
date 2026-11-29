@@ -44,6 +44,8 @@
 #include "render/rt64_texture_cache.h"
 #include "ultramodern/ultramodern.hpp"
 
+std::uint32_t btga_completed_game_updates();
+
 namespace {
 constexpr std::uint8_t online_state_version = 1;
 constexpr std::uint8_t online_state_ack_version = 2;
@@ -103,6 +105,10 @@ std::uint32_t online_state_checksum(std::uint8_t version, std::uint32_t seed,
 
 btga::PcSettings pc_settings = btga::PcSettings::defaults();
 std::filesystem::path pc_data_path;
+std::filesystem::path pc_settings_path;
+const std::atomic_uint32_t* vi_event_count = nullptr;
+std::mutex controller_names_mutex;
+std::array<std::string, 4> controller_names;
 std::mutex settings_update_mutex;
 std::optional<btga::PcSettings> settings_update;
 
@@ -145,6 +151,28 @@ void configure_aspect_ratio(RT64::UserConfiguration& config, btga::AspectRatioMo
     config.aspectTarget = target;
     config.extAspectRatio = Ratio::Manual;
     config.extAspectTarget = target;
+}
+
+void configure_presentation(RT64::UserConfiguration& config, const btga::PcSettings& settings) {
+    using Config = RT64::UserConfiguration;
+    config.resolution = Config::Resolution::Manual;
+    config.resolutionMultiplier = settings.render_scale;
+    configure_aspect_ratio(config, settings.aspect_ratio);
+    switch (settings.antialiasing) {
+    case 2: config.antialiasing = Config::Antialiasing::MSAA2X; break;
+    case 4: config.antialiasing = Config::Antialiasing::MSAA4X; break;
+    case 8: config.antialiasing = Config::Antialiasing::MSAA8X; break;
+    default: config.antialiasing = Config::Antialiasing::None; break;
+    }
+    switch (settings.presentation_filter) {
+    case btga::PresentationFilter::Nearest: config.filtering = Config::Filtering::Nearest; break;
+    case btga::PresentationFilter::Linear: config.filtering = Config::Filtering::Linear; break;
+    case btga::PresentationFilter::Pixel: config.filtering = Config::Filtering::AntiAliasedPixelScaling; break;
+    }
+    config.threePointFiltering = settings.three_point_filtering;
+    config.presentationColorGrade = settings.color_grade;
+    config.refreshRate = settings.frame_limit > 0 ? Config::RefreshRate::Manual : Config::RefreshRate::Original;
+    config.refreshRateTarget = settings.frame_limit > 0 ? settings.frame_limit : 60;
 }
 
 void open_external_url(const char* url) {
@@ -387,33 +415,27 @@ public:
         configuration.dataPath = pc_data_path;
         configuration.detectDataPath = pc_data_path.empty();
         configuration.useConfigurationFile = false;
+        if (const char* trace_path = std::getenv("BTGA_FRAME_TRACE")) {
+            if (*trace_path) {
+                frame_trace_.open(std::filesystem::path{trace_path}, std::ios::trunc);
+                if (frame_trace_) {
+                    frame_trace_enabled_ = true;
+                    frame_trace_ << "time_us,output_w,output_h,source_w,source_h,input_hz,target_hz,"
+                                    "msaa,extra,submitted,vi,game_updates,replacement_uses\n";
+                    frame_trace_.flush();
+                    configuration.frameCallback = [this](const auto& sample) { record_frame(sample); };
+                } else {
+                    std::cerr << "BTGA_VIDEO frame trace could not be opened\n";
+                }
+            }
+        }
         app_ = std::make_unique<RT64::Application>(core, configuration);
 #if defined(_WIN32)
         app_->userConfig.graphicsAPI = RT64::UserConfiguration::GraphicsAPI::D3D12;
 #else
         app_->userConfig.graphicsAPI = RT64::UserConfiguration::GraphicsAPI::Vulkan;
 #endif
-        app_->userConfig.resolution = RT64::UserConfiguration::Resolution::Manual;
-        app_->userConfig.resolutionMultiplier = pc_settings.render_scale;
-        configure_aspect_ratio(app_->userConfig, pc_settings.aspect_ratio);
-        switch (pc_settings.antialiasing) {
-        case 2:
-            app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::MSAA2X;
-            break;
-        case 4:
-            app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::MSAA4X;
-            break;
-        case 8:
-            app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::MSAA8X;
-            break;
-        default:
-            app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::None;
-            break;
-        }
-        app_->userConfig.refreshRate = pc_settings.frame_limit > 0
-            ? RT64::UserConfiguration::RefreshRate::Manual
-            : RT64::UserConfiguration::RefreshRate::Original;
-        app_->userConfig.refreshRateTarget = pc_settings.frame_limit > 0 ? pc_settings.frame_limit : 60;
+        configure_presentation(app_->userConfig, pc_settings);
         app_->userConfig.internalColorFormat = RT64::UserConfiguration::InternalColorFormat::Standard;
         app_->userConfig.displayBuffering = RT64::UserConfiguration::DisplayBuffering::Triple;
         const bool open_inspector = environment_flag_enabled("BTGA_RT64_INSPECTOR");
@@ -421,7 +443,7 @@ public:
                                          environment_flag_enabled("BTGA_RT64_DEVELOPER");
         const RT64::Application::SetupResult setup_result = app_->setup(0);
         if (setup_result != RT64::Application::SetupResult::Success) {
-            std::cerr << "RT64 renderer setup failed before online-session handoff (result="
+            std::cerr << "RT64 renderer setup failed (result="
                       << static_cast<int>(setup_result) << ").\n";
             app_.reset();
         } else if (open_inspector) {
@@ -429,6 +451,14 @@ public:
         }
         if (app_) {
             if (app_->swapChain != nullptr) app_->swapChain->setVsyncEnabled(pc_settings.vsync);
+            log_video_settings(pc_settings);
+            if (const char* dump = std::getenv("BTGA_PRIVATE_TEXTURE_DUMP"); dump && *dump) {
+                std::error_code error;
+                const std::filesystem::path path{dump};
+                std::filesystem::create_directories(path, error);
+                if (!error) texture_capture_path_ = path;
+                else std::cerr << "BTGA_VIDEO private texture capture directory could not be created\n";
+            }
             reload_texture_packs();
             app_->customOverlayCallback = [this]() { draw_settings_overlay(); };
             active_context.store(this, std::memory_order_release);
@@ -476,6 +506,13 @@ public:
     void update_screen() override {
         update_online();
         if (!app_) return;
+        if (texture_capture_toggle_.exchange(false, std::memory_order_acquire)) {
+            auto& dump = app_->state->dumpingTexturesDirectory;
+            dump = dump.empty() ? texture_capture_path_ : std::filesystem::path{};
+            app_->state->dumpTileMetadataOnly = !dump.empty();
+            std::cerr << (dump.empty() ? "BTGA_VIDEO texture capture stopped\n" :
+                                        "BTGA_VIDEO texture capture started\n");
+        }
         app_->updateScreen();
         if (apply_render_requested_.exchange(false, std::memory_order_acq_rel)) {
             apply_render_settings();
@@ -498,6 +535,20 @@ public:
     }
 
     bool settings_visible() const { return app_ && app_->customOverlayVisible; }
+
+    bool toggle_benchmark_capture() {
+        if (!frame_trace_enabled_) return false;
+        const unsigned phase = trace_phase_.load(std::memory_order_relaxed);
+        if (phase < 2) {
+            trace_phase_.store(phase + 1, std::memory_order_relaxed);
+            std::cerr << (phase == 0 ? "BTGA_VIDEO benchmark started\n" : "BTGA_VIDEO benchmark stopped\n");
+        }
+        return true;
+    }
+
+    void toggle_private_texture_capture() {
+        if (!texture_capture_path_.empty()) texture_capture_toggle_.store(true, std::memory_order_release);
+    }
 
     bool process_event(SDL_Event* event) {
         if (!app_ || !app_->customOverlayVisible || event == nullptr) return false;
@@ -1933,7 +1984,7 @@ private:
 
     void apply_settings() {
         draft_settings_.validate();
-        draft_settings_.save(pc_data_path / "settings.ini");
+        draft_settings_.save(pc_settings_path);
         {
             const std::lock_guard lock(settings_update_mutex);
             settings_update = draft_settings_;
@@ -1943,24 +1994,17 @@ private:
 
     void apply_render_settings() {
         const auto previous_aa = app_->userConfig.msaaSampleCount();
-        app_->userConfig.resolution = RT64::UserConfiguration::Resolution::Manual;
-        app_->userConfig.resolutionMultiplier = draft_settings_.render_scale;
-        configure_aspect_ratio(app_->userConfig, draft_settings_.aspect_ratio);
-        switch (draft_settings_.antialiasing) {
-        case 2: app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::MSAA2X; break;
-        case 4: app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::MSAA4X; break;
-        case 8: app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::MSAA8X; break;
-        default: app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::None; break;
+        configure_presentation(app_->userConfig, draft_settings_);
+        const auto color_samples = app_->device->getSampleCountsSupported(RT64::RenderTarget::colorBufferFormat(false));
+        const auto depth_samples = app_->device->getSampleCountsSupported(RT64::RenderTarget::depthBufferFormat());
+        if (!(color_samples & depth_samples & app_->userConfig.msaaSampleCount()) ||
+            !app_->device->getCapabilities().sampleLocations) {
+            app_->userConfig.antialiasing = RT64::UserConfiguration::Antialiasing::None;
         }
         if (previous_aa != app_->userConfig.msaaSampleCount()) app_->updateMultisampling();
         if (app_->swapChain != nullptr) app_->swapChain->setVsyncEnabled(draft_settings_.vsync);
-        app_->userConfig.refreshRate = draft_settings_.frame_limit > 0
-            ? RT64::UserConfiguration::RefreshRate::Manual
-            : RT64::UserConfiguration::RefreshRate::Original;
-        if (draft_settings_.frame_limit > 0) {
-            app_->userConfig.refreshRateTarget = draft_settings_.frame_limit;
-        }
         app_->updateUserConfig(true);
+        log_video_settings(draft_settings_);
         reload_texture_packs();
 
         SDL_Window* window = app_->appWindow->sdlWindow;
@@ -1976,12 +2020,26 @@ private:
 
     void reload_texture_packs() {
         texture_packs_ = btga::discover_texture_packs(pc_data_path / "texture-packs");
+        if (const char* extra = std::getenv("BTGA_TEXTURE_PACK"); extra && *extra) {
+            const std::filesystem::path path{extra};
+            std::error_code error;
+            const bool packaged = btga::is_packaged_texture_pack(path);
+            if ((packaged && std::filesystem::is_regular_file(path, error)) ||
+                std::filesystem::is_regular_file(path / "rt64.json", error)) {
+                if (std::none_of(texture_packs_.begin(), texture_packs_.end(), [&](const auto& pack) {
+                    return std::filesystem::equivalent(pack.path, path, error);
+                })) texture_packs_.push_back({path, "Launch texture pack", packaged});
+            } else {
+                std::cerr << "BTGA_VIDEO launch texture pack missing or invalid\n";
+            }
+        }
         texture_pack_status_.clear();
         if (app_ == nullptr || app_->textureCache == nullptr) return;
         if (!draft_settings_.texture_packs_enabled || texture_packs_.empty()) {
             app_->textureCache->clearReplacementDirectories();
             texture_pack_status_ = texture_packs_.empty() ? "No texture packs found." :
                 "Texture packs are disabled.";
+            if (frame_trace_enabled_) std::cerr << "BTGA_VIDEO texture_packs_loaded=0\n";
             return;
         }
 
@@ -1993,10 +2051,41 @@ private:
         if (app_->textureCache->loadReplacementDirectories(directories)) {
             texture_pack_status_ = "Loaded " + std::to_string(texture_packs_.size()) +
                 (texture_packs_.size() == 1 ? " texture pack." : " texture packs.");
+            if (frame_trace_enabled_) std::cerr << "BTGA_VIDEO texture_packs_loaded=" << directories.size() << '\n';
         }
         else {
             texture_pack_status_ = "One or more texture packs failed to load. See the log for details.";
+            std::cerr << "BTGA_VIDEO texture pack load failed\n";
         }
+    }
+
+    void log_video_settings(const btga::PcSettings& settings) {
+        if (!frame_trace_enabled_) return;
+        std::cerr << "BTGA_VIDEO settings scale=" << settings.render_scale
+                  << " aspect=" << btga::aspect_ratio_mode_name(settings.aspect_ratio)
+                  << " target=" << settings.frame_limit << " requested_msaa=" << settings.antialiasing
+                  << " vsync=" << settings.vsync << " grade=" << settings.color_grade
+                  << " filter=" << static_cast<int>(settings.presentation_filter)
+                  << " three_point=" << settings.three_point_filtering << '\n';
+    }
+
+    void record_frame(const RT64::PresentQueue::FrameSample& sample) {
+        const auto phase = trace_phase_.load(std::memory_order_relaxed);
+        if (phase != 1) {
+            if (trace_dirty_) frame_trace_.flush();
+            trace_dirty_ = false;
+            return;
+        }
+        const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        frame_trace_ << now << ',' << sample.outputWidth << ',' << sample.outputHeight
+                     << ',' << sample.sourceWidth << ',' << sample.sourceHeight
+                     << ',' << sample.inputRate << ',' << sample.targetRate << ',' << sample.samples
+                     << ',' << sample.extraPresent << ',' << sample.submitted
+                     << ',' << vi_event_count->load(std::memory_order_relaxed) << ',' << btga_completed_game_updates()
+                     << ',' << app_->textureCache->replacementUses.load(std::memory_order_relaxed) << '\n';
+        trace_dirty_ = true;
+        if (++trace_rows_ % 60 == 0) frame_trace_.flush();
     }
 
     void draw_binding(const char* label, std::string& binding, int index) {
@@ -2084,8 +2173,13 @@ private:
                                      "21:9\0" "32:9\0")) {
                         draft_settings_.aspect_ratio = static_cast<btga::AspectRatioMode>(aspect);
                     }
-                    ImGui::TextDisabled("Widescreen projection applies immediately; game-specific HUD validation is ongoing.");
                     ImGui::SliderFloat("Internal render scale", &draft_settings_.render_scale, 0.5F, 8.0F, "%.2fx");
+                    int filter = static_cast<int>(draft_settings_.presentation_filter);
+                    if (ImGui::Combo("Output filtering", &filter, "Nearest\0Linear\0Pixel sharp\0")) {
+                        draft_settings_.presentation_filter = static_cast<btga::PresentationFilter>(filter);
+                    }
+                    ImGui::Checkbox("Original three-point texture filtering", &draft_settings_.three_point_filtering);
+                    ImGui::SliderFloat("Color grade", &draft_settings_.color_grade, 0.0F, 1.0F, "%.2f");
                     int aa = draft_settings_.antialiasing == 8 ? 3 : draft_settings_.antialiasing / 2;
                     if (ImGui::Combo("Antialiasing", &aa, "Off\0MSAA 2x\0MSAA 4x\0MSAA 8x\0")) {
                         constexpr int values[] = {0, 2, 4, 8};
@@ -2093,11 +2187,11 @@ private:
                     }
                     ImGui::Checkbox("VSync", &draft_settings_.vsync);
                     bool custom_frame_limit = draft_settings_.frame_limit > 0;
-                    if (ImGui::Checkbox("Custom presentation frame limit", &custom_frame_limit)) {
+                    if (ImGui::Checkbox("Interpolated presentation target", &custom_frame_limit)) {
                         draft_settings_.frame_limit = custom_frame_limit ? 60 : 0;
                     }
                     if (custom_frame_limit) {
-                        ImGui::SliderInt("Frame limit", &draft_settings_.frame_limit, 20, 360, "%d FPS");
+                        ImGui::SliderInt("Target rate", &draft_settings_.frame_limit, 20, 360, "%d FPS");
                         ImGui::TextDisabled("Gameplay simulation remains at its original rate.");
                     }
                     ImGui::EndTabItem();
@@ -2161,12 +2255,22 @@ private:
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("Controllers")) {
+                    std::array<std::string, 5> slot_labels{"Disabled"};
+                    {
+                        const std::lock_guard lock(controller_names_mutex);
+                        for (std::size_t i = 0; i < controller_names.size(); ++i) {
+                            slot_labels[i + 1] = std::to_string(i + 1) + "  " +
+                                (controller_names[i].empty() ? "Disconnected" : controller_names[i]);
+                        }
+                    }
+                    const char* items[] = {slot_labels[0].c_str(), slot_labels[1].c_str(),
+                        slot_labels[2].c_str(), slot_labels[3].c_str(), slot_labels[4].c_str()};
                     for (std::size_t i = 0; i < draft_settings_.players.size(); ++i) {
                         auto& player = draft_settings_.players[i];
                         ImGui::PushID(static_cast<int>(i));
                         ImGui::SeparatorText(("Player " + std::to_string(i + 1)).c_str());
                         int slot = player.controller_slot + 1;
-                        if (ImGui::Combo("Controller", &slot, "Disabled\0Controller 1\0Controller 2\0Controller 3\0Controller 4\0")) player.controller_slot = slot - 1;
+                        if (ImGui::Combo("Controller", &slot, items, IM_ARRAYSIZE(items))) player.controller_slot = slot - 1;
                         ImGui::SliderFloat("Deadzone", &player.deadzone, 0.0F, 0.95F, "%.2f");
                         ImGui::SliderFloat("Sensitivity", &player.sensitivity, 0.1F, 3.0F, "%.2fx");
                         ImGui::Checkbox("Invert horizontal", &player.invert_x); ImGui::SameLine();
@@ -2267,6 +2371,13 @@ private:
     }
 
     std::uint8_t* rdram_ = nullptr;
+    std::ofstream frame_trace_;
+    bool frame_trace_enabled_ = false;
+    std::atomic_uint trace_phase_{0};
+    unsigned trace_rows_ = 0;
+    bool trace_dirty_ = false;
+    std::filesystem::path texture_capture_path_;
+    std::atomic_bool texture_capture_toggle_{false};
     std::unique_ptr<RT64::Application> app_;
     btga::PcSettings draft_settings_;
     std::vector<btga::TexturePackInfo> texture_packs_;
@@ -2337,10 +2448,32 @@ private:
 
 void btga::renderer::configure_rt64(const PcSettings& settings,
                                     const std::filesystem::path& data_path,
+                                    const std::filesystem::path& settings_path,
+                                    const std::atomic_uint32_t& vi_counter,
                                     bool rendererless_online) {
     pc_settings = settings;
     pc_data_path = data_path;
+    pc_settings_path = settings_path;
+    vi_event_count = &vi_counter;
     rendererless_online_context = rendererless_online;
+}
+
+void btga::renderer::update_controller_names(std::array<std::string, 4> names) {
+    const std::lock_guard lock(controller_names_mutex);
+    controller_names = std::move(names);
+}
+
+bool btga::renderer::toggle_benchmark_capture() {
+    if (Context* context = active_context.load(std::memory_order_acquire)) {
+        return context->toggle_benchmark_capture();
+    }
+    return false;
+}
+
+void btga::renderer::toggle_private_texture_capture() {
+    if (Context* context = active_context.load(std::memory_order_acquire)) {
+        context->toggle_private_texture_capture();
+    }
 }
 
 std::unique_ptr<ultramodern::renderer::RendererContext> btga::renderer::create_rt64_context(

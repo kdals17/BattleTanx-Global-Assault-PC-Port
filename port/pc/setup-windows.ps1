@@ -115,6 +115,8 @@ Apply-CheckedPatch $nfd (Join-Path $root "port\pc\recomp\patches\rt64-nfd-stub.p
     "Applying the RT64 file-dialog patch"
 Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-custom-overlay.patch") `
     "Applying the BattleTanx settings-overlay patch"
+Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-modern-presentation.patch") `
+    "Applying the BattleTanx presentation patch"
 
 $recompBuild = Join-Path $n64Recomp "build"
 Invoke-Checked $cmake @(

@@ -23,7 +23,7 @@ std::uint32_t access(std::vector<std::uint8_t>& memory, std::uint32_t guest,
 } // namespace
 
 int main(int argc, char** argv) {
-    require(argc == 7, "expected legacy assets and both V2 profiles");
+    require(argc == 9, "expected legacy assets and all production profiles");
     const auto box = btga::load_hull_mesh(argv[2]);
     require(box && box->vertex_count == 8 && box->triangle_count == 12, "invalid diagnostic box");
     const auto box_bounds = btga::hull_bounds(*box);
@@ -305,8 +305,10 @@ int main(int argc, char** argv) {
     }
     const auto standard = btga::load_vehicle_mesh(argv[5]);
     const auto enhanced = btga::load_vehicle_mesh(argv[6]);
-    require(standard && enhanced, "invalid production package");
-    for (const auto* vehicle : {&*standard, &*enhanced}) {
+    const auto cinder_standard = btga::load_vehicle_mesh(argv[7]);
+    const auto cinder_enhanced = btga::load_vehicle_mesh(argv[8]);
+    require(standard && enhanced && cinder_standard && cinder_enhanced, "invalid production package");
+    for (const auto* vehicle : {&*standard, &*enhanced, &*cinder_standard, &*cinder_enhanced}) {
         access(memory, 0x80114510, 0x00000200);
         unsigned slots_used = 0;
         for (unsigned slot = 0; slot < vehicle->meshes.size(); ++slot) {

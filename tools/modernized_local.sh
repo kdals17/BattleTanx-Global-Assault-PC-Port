@@ -10,16 +10,86 @@ diagnostics_root="${BTGA_DIAGNOSTICS_ROOT:-$project_root/diagnostics}"
 rom_path="${BTGA_ROM:-$HOME/Downloads/BattleTanx - Global Assault (USA).z64}"
 mapping_path="${BTGA_CONTROLLER_MAPPING_FILE:-$project_root/evaluation/wootbeer/BattleTanxGARecompiled-0.1.13-linux-x86_64/assets/gamecontrollerdb.txt}"
 blender_command=(flatpak run org.blender.Blender)
+alpha_private="$private_root/MOD-011"
 
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-010-production-artwork-pipeline ]]; then
-            printf 'Switch to feature/mod-010-production-artwork-pipeline before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-011-modernized-playable-alpha ]]; then
+            printf 'Switch to feature/mod-011-modernized-playable-alpha before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-010-production-artwork-pipeline
-        git merge --ff-only origin/feature/mod-010-production-artwork-pipeline
+        git fetch origin feature/mod-011-modernized-playable-alpha
+        git merge --ff-only FETCH_HEAD
+        ;;
+    play-modern)
+        preset="${2:-modern}"
+        case "$preset" in
+            modern) vehicle=cinder-enhanced ;;
+            performance) vehicle=cinder-standard ;;
+            original) vehicle=original ;;
+            *) printf 'Expected modern, performance or original.\n' >&2; exit 2 ;;
+        esac
+        test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
+        test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
+        mkdir -p "$diagnostics_root"
+        run="$(mktemp -d "$diagnostics_root/MOD-011-$preset.XXXXXX")"
+        unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
+            BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
+            BTGA_MODEL_CAPTURE_PATH BTGA_GDB_LAUNCH
+        export BTGA_PRESENTATION_PRESET="$preset"
+        export BTGA_FRAME_TRACE="$run/frames.csv"
+        export BTGA_PRIVATE_TEXTURE_DUMP="$alpha_private/texture-capture"
+        export BTGA_ALLOW_BUILTIN_MAPPING=1
+        export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:+$MANGOHUD_CONFIG,}fps_limit=0,permit_upload=0"
+        export BTGA_QUEUE_CAPTURE=0 BTGA_REPLACEMENT_DIAGNOSTICS=0
+        if [[ "$vehicle" == original ]]; then
+            unset BTGA_TEXTURE_PACK
+        else
+            export BTGA_REPLACEMENT_VEHICLE="${BTGA_ARTWORK_PACKAGE:-$repo_root/assets/modernized/$vehicle}"
+            if [[ -n "${BTGA_ARTWORK_PACKAGE:-}" ]]; then vehicle=custom; fi
+            export BTGA_REPLACEMENT_COMPONENTS=all
+            export BTGA_QUEUE_CAPTURE=1 BTGA_REPLACEMENT_DIAGNOSTICS=1
+            if [[ -f "$alpha_private/urban-texture-pack/rt64.json" ]]; then
+                export BTGA_TEXTURE_PACK="${BTGA_TEXTURE_PACK:-$alpha_private/urban-texture-pack}"
+            fi
+        fi
+        printf 'Choose Campaign and start mission one. Press F9 in gameplay to start and stop the benchmark.\n'
+        printf 'F8 toggles optional private texture capture. Session folder: %s\n' "$run"
+        exec python3 tools/modern_benchmark.py "$run" "$preset" "$vehicle" \
+            bash "$repo_root/tools/modernized_local.sh" play
+        ;;
+    texture-sheet)
+        exec python3 tools/modern_textures.py sheet "$alpha_private/texture-capture" \
+            "$alpha_private/texture-sheet.html"
+        ;;
+    bind-modern-textures)
+        shift
+        exec python3 tools/modern_textures.py bind "$alpha_private/texture-capture" \
+            "$alpha_private/urban-texture-pack" "$@"
+        ;;
+    generate-cinder)
+        "${blender_command[@]}" --background --python-exit-code 1 \
+            --python "$repo_root/tools/create_cinder.py" -- \
+            --output "${2:-$project_root/independent-art/cinder}"
+        ;;
+    archive-modern)
+        directory="$archive_root/12-technical-research/MOD-011"
+        if [[ -e "$directory" ]]; then
+            printf 'Versioned modernization archive already exists: %s\n' "$directory"
+            exit 0
+        fi
+        mkdir -p "$(dirname "$directory")"
+        stage="$(mktemp -d "${directory}.XXXXXX")"
+        mkdir "$stage/tools"
+        cp -R assets/modernized "$stage/"
+        cp tools/create_cinder.py tools/create_demo_tank.py tools/convert_vehicle_artwork.py \
+            tools/convert_scout_vehicle.py tools/modern_textures.py tools/n64_texture.py \
+            tools/modern_benchmark.py "$stage/tools/"
+        cp assets/profiles/m1a1.json docs/MOD-011-MODERNIZED-ALPHA.md COPYING "$stage/"
+        cp port/pc/recomp/patches/rt64-modern-presentation.patch "$stage/"
+        mv -T -n "$stage" "$directory"
+        printf '%s\n' "$directory"
         ;;
     extract)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
@@ -283,6 +353,9 @@ case "${1:-}" in
             --output "$project_root/independent-art/scout-01"
         ;;
     build|build-debug)
+        if [[ -d "${RT64_ROOT:-$repo_root/.deps/rt64}" ]]; then
+            bash port/pc/recomp/bootstrap_rt64.sh --patch-only
+        fi
         if [[ ! -f port/pc/recomp/generated/btga.toml.sha256 ]] || \
            [[ "$(sha256sum port/pc/recomp/btga.toml | cut -d' ' -f1)" != "$(cat port/pc/recomp/generated/btga.toml.sha256)" ]]; then
             bash port/pc/recomp/prepare.sh
@@ -294,8 +367,12 @@ case "${1:-}" in
         ;;
     play)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
-        test -f "$mapping_path" || { printf 'Missing SDL2 mapping file: %s\n' "$mapping_path" >&2; exit 1; }
-        export SDL_GAMECONTROLLERCONFIG_FILE="$mapping_path"
+        if [[ -f "$mapping_path" ]]; then
+            export SDL_GAMECONTROLLERCONFIG_FILE="${SDL_GAMECONTROLLERCONFIG_FILE:-$mapping_path}"
+        elif [[ -z "${SDL_GAMECONTROLLERCONFIG_FILE:-}" && "${BTGA_ALLOW_BUILTIN_MAPPING:-0}" != 1 ]]; then
+            printf 'Missing SDL2 mapping file: %s\n' "$mapping_path" >&2
+            exit 1
+        fi
         if [[ "${BTGA_GDB_LAUNCH:-0}" == 1 ]]; then
             command -v gdb >/dev/null || { printf 'Install gdb in battletanx-build first.\n' >&2; exit 1; }
             exec gdb -nx -batch --return-child-result \
@@ -325,6 +402,7 @@ case "${1:-}" in
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
+        printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
         printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2
         ;;

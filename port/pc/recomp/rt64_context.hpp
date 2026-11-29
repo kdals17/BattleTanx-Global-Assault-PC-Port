@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <filesystem>
+#include <atomic>
 
 #include "btga/pc_settings.hpp"
 #include "ultramodern/renderer_context.hpp"
@@ -10,7 +11,11 @@ union SDL_Event;
 
 namespace btga::renderer {
 void configure_rt64(const PcSettings& settings, const std::filesystem::path& data_path,
+                    const std::filesystem::path& settings_path, const std::atomic_uint32_t& vi_counter,
                     bool rendererless_online = false);
+void update_controller_names(std::array<std::string, 4> names);
+bool toggle_benchmark_capture();
+void toggle_private_texture_capture();
 void toggle_settings_overlay();
 bool settings_overlay_visible();
 bool process_settings_event(SDL_Event* event);

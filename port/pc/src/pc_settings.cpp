@@ -93,6 +93,23 @@ AspectRatioMode parse_aspect_ratio_mode(std::string_view value, AspectRatioMode 
     return fallback;
 }
 
+PresentationFilter parse_presentation_filter(std::string_view value, PresentationFilter fallback) {
+    value = trim(value);
+    if (value == "nearest") return PresentationFilter::Nearest;
+    if (value == "linear") return PresentationFilter::Linear;
+    if (value == "pixel") return PresentationFilter::Pixel;
+    return fallback;
+}
+
+const char* presentation_filter_name(PresentationFilter filter) {
+    switch (filter) {
+    case PresentationFilter::Nearest: return "nearest";
+    case PresentationFilter::Linear: return "linear";
+    case PresentationFilter::Pixel: return "pixel";
+    }
+    return "pixel";
+}
+
 void assign_string(std::string_view value, std::string& output) {
     value = trim(value);
     if (!value.empty()) output.assign(value);
@@ -126,6 +143,9 @@ void apply_key(PcSettings& settings, std::string_view key, std::string_view valu
     else if (key == "video.vsync") parse_bool(value, settings.vsync);
     else if (key == "video.frame_limit") parse_number(value, settings.frame_limit);
     else if (key == "video.antialiasing") parse_number(value, settings.antialiasing);
+    else if (key == "video.presentation_filter") settings.presentation_filter = parse_presentation_filter(value, settings.presentation_filter);
+    else if (key == "video.three_point_filtering") parse_bool(value, settings.three_point_filtering);
+    else if (key == "video.color_grade") parse_number(value, settings.color_grade);
     else if (key == "audio.master_volume") parse_number(value, settings.master_volume);
     else if (key == "audio.music_volume") parse_number(value, settings.music_volume);
     else if (key == "audio.effects_volume") parse_number(value, settings.effects_volume);
@@ -209,12 +229,39 @@ void write_controller_bindings(std::ostream& stream, std::size_t index,
 
 } // namespace
 
+std::optional<PresentationPreset> presentation_preset(std::string_view name) {
+    if (name == "original") return PresentationPreset::Original;
+    if (name == "modern") return PresentationPreset::Modern;
+    if (name == "performance") return PresentationPreset::Performance;
+    return std::nullopt;
+}
+
 PcSettings PcSettings::defaults() {
     PcSettings settings;
     for (std::size_t i = 0; i < settings.players.size(); ++i) {
         settings.players[i].controller_slot = static_cast<int>(i);
     }
     return settings;
+}
+
+void PcSettings::apply_presentation_preset(PresentationPreset preset) {
+    const bool original = preset == PresentationPreset::Original;
+    const bool modern = preset == PresentationPreset::Modern;
+    window_mode = original ? WindowMode::Windowed : WindowMode::Borderless;
+    window_width = original ? 960 : 2560;
+    window_height = original ? 720 : 1440;
+    aspect_ratio = original ? AspectRatioMode::Original : AspectRatioMode::Ratio16x9;
+    // RT64's manual multiplier is relative to the native framebuffer.
+    render_scale = original ? 1.0F : (modern ? 6.0F : 3.0F);
+    vsync = true;
+    frame_limit = original ? 0 : 60;
+    antialiasing = modern ? 2 : 0;
+    presentation_filter = original ? PresentationFilter::Pixel : PresentationFilter::Linear;
+    three_point_filtering = original;
+    color_grade = original ? 0.0F : 0.65F;
+    texture_packs_enabled = !original;
+    mod_extended_visibility = false;
+    mod_independent_turret = false;
 }
 
 PcSettings PcSettings::load(const std::filesystem::path& path) {
@@ -253,6 +300,9 @@ void PcSettings::save(const std::filesystem::path& path) const {
     stream << "video.vsync=" << std::boolalpha << clean.vsync << '\n';
     stream << "video.frame_limit=" << clean.frame_limit << '\n';
     stream << "video.antialiasing=" << clean.antialiasing << '\n';
+    stream << "video.presentation_filter=" << presentation_filter_name(clean.presentation_filter) << '\n';
+    stream << "video.three_point_filtering=" << clean.three_point_filtering << '\n';
+    stream << "video.color_grade=" << clean.color_grade << '\n';
     stream << "audio.master_volume=" << clean.master_volume << '\n';
     stream << "audio.music_volume=" << clean.music_volume << '\n';
     stream << "audio.effects_volume=" << clean.effects_volume << '\n';
@@ -348,7 +398,15 @@ void PcSettings::validate() {
         aspect_ratio = AspectRatioMode::Original;
         break;
     }
+    if (!std::isfinite(render_scale)) render_scale = fallback.render_scale;
     render_scale = std::clamp(render_scale, 0.5F, 8.0F);
+    if (presentation_filter != PresentationFilter::Nearest &&
+        presentation_filter != PresentationFilter::Linear &&
+        presentation_filter != PresentationFilter::Pixel) {
+        presentation_filter = fallback.presentation_filter;
+    }
+    if (!std::isfinite(color_grade)) color_grade = fallback.color_grade;
+    color_grade = std::clamp(color_grade, 0.0F, 1.0F);
     frame_limit = std::clamp(frame_limit, 0, 1000);
     if (frame_limit != 0) frame_limit = std::max(frame_limit, 20);
     if (antialiasing != 0 && antialiasing != 2 && antialiasing != 4 && antialiasing != 8) {

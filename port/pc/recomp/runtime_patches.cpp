@@ -461,7 +461,14 @@ extern "C" void btga_replay_probe_begin(std::uint8_t* rdram, recomp_context* ctx
     replay_probe.captured = true;
 }
 
+static std::atomic_uint32_t completed_game_updates{0};
+
+std::uint32_t btga_completed_game_updates() {
+    return completed_game_updates.load(std::memory_order_relaxed);
+}
+
 extern "C" void btga_replay_probe_end(std::uint8_t* rdram, recomp_context* ctx) {
+    completed_game_updates.fetch_add(1, std::memory_order_relaxed);
     btga_dedicated_tick_end(rdram, ctx);
     btga_dedicated_client_tick_end(rdram, ctx);
     if (replay_probe.replaying) {

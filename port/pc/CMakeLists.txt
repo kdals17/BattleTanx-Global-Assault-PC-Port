@@ -100,7 +100,9 @@ add_test(NAME btga_model_replacement COMMAND btga_model_replacement_tests
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-vehicle"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/diagnostic-vehicle"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-v2-standard"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-v2-enhanced")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-v2-enhanced"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/cinder-standard"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/cinder-enhanced")
 
 add_executable(btga_bootstrap_recovery_tests tests/bootstrap_recovery_tests.cpp)
 target_link_libraries(btga_bootstrap_recovery_tests PRIVATE btga_pc_core)
