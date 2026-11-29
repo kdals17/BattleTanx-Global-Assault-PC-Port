@@ -1,0 +1,21 @@
+{
+  "name": "Scout-01",
+  "origin": "independently authored procedural demonstration",
+  "units": "arbitrary Blender units",
+  "axis": "Z up; turret and barrel point toward -Y",
+  "turret_pivot_xyz": [
+    0.0,
+    -0.15000000596046448,
+    1.0499999523162842
+  ],
+  "components": [
+    "hull",
+    "left_track",
+    "right_track",
+    "front_plate",
+    "turret",
+    "barrel",
+    "barrel_tip"
+  ],
+  "native_replacement_status": "reference artwork only; no native renderer adapter"
+}

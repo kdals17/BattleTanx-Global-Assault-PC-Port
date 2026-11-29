@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--glb", type=Path, help="optional private GLB inspection export")
     parser.add_argument("--preview", type=Path, help="optional rendered PNG")
+    parser.add_argument("--textured-preview", type=Path, help="optional Cycles material PNG")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :])
     manifest = json.loads(args.input.with_suffix(".json").read_text())
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -88,12 +89,25 @@ def main():
                 area.spaces.active.region_3d.view_distance = extent * 1.5
                 area.spaces.active.shading.type = "MATERIAL"
 
+    missing_images = [image.filepath for image in bpy.data.images if image.source == "FILE" and not Path(bpy.path.abspath(image.filepath)).is_file()]
+    if missing_images:
+        print(f"Warning: {len(missing_images)} texture images are unavailable")
+    bpy.ops.file.pack_all()
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(args.output.resolve()))
     if args.preview:
         args.preview.parent.mkdir(parents=True, exist_ok=True)
         bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
         bpy.context.scene.render.filepath = str(args.preview.resolve())
+        bpy.ops.render.render(write_still=True)
+    if args.textured_preview:
+        args.textured_preview.parent.mkdir(parents=True, exist_ok=True)
+        bpy.context.scene.render.engine = "CYCLES"
+        bpy.context.scene.cycles.device = "CPU"
+        bpy.context.scene.cycles.samples = 16
+        bpy.context.view_layer.cycles.use_denoising = False
+        bpy.context.scene.render.filepath = str(args.textured_preview.resolve())
         bpy.ops.render.render(write_still=True)
     if args.glb:
         args.glb.parent.mkdir(parents=True, exist_ok=True)
