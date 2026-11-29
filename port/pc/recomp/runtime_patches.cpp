@@ -9,6 +9,7 @@
 
 #include "recomp.h"
 #include "btga/gameplay_digest.hpp"
+#include "btga/model_capture.hpp"
 #include "btga/online_bootstrap.hpp"
 #include "dedicated_runtime_bridge.hpp"
 #include "dedicated_client_bridge.hpp"
@@ -106,6 +107,14 @@ void report_replay_difference(const std::uint8_t* expected,
 float read_guest_float(std::uint8_t* rdram, std::uint32_t address) {
     const gpr guest_address = static_cast<gpr>(static_cast<std::int32_t>(address));
     return std::bit_cast<float>(static_cast<std::uint32_t>(MEM_W(0, guest_address)));
+}
+
+extern "C" void btga_capture_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
+    static btga::ModelCapture capture{btga::ModelCaptureConfig::from_environment()};
+    btga::observe_model_draw(rdram, static_cast<std::uint32_t>(ctx->r4),
+                             static_cast<std::uint32_t>(ctx->r6),
+                             static_cast<std::uint32_t>(ctx->r29),
+                             static_cast<std::uint32_t>(ctx->r7), capture);
 }
 
 extern "C" void btga_online_seed_step(std::uint8_t*, recomp_context* ctx) {

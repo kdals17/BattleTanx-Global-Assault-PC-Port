@@ -6,6 +6,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 project_root="${BTGA_PROJECT_ROOT:-$HOME/Projects/BattleTanx-Modernized}"
 private_root="${BTGA_PRIVATE_ROOT:-$project_root/private-original-assets}"
 archive_root="${BTGA_ARCHIVE_ROOT:-$project_root/browsertanx-reference}"
+diagnostics_root="${BTGA_DIAGNOSTICS_ROOT:-$project_root/diagnostics}"
 rom_path="${BTGA_ROM:-$HOME/Downloads/BattleTanx - Global Assault (USA).z64}"
 mapping_path="${BTGA_CONTROLLER_MAPPING_FILE:-$project_root/evaluation/wootbeer/BattleTanxGARecompiled-0.1.13-linux-x86_64/assets/gamecontrollerdb.txt}"
 blender_command=(flatpak run org.blender.Blender)
@@ -13,8 +14,8 @@ blender_command=(flatpak run org.blender.Blender)
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        git fetch origin feature/mod-003-modernization-infrastructure
-        git merge --ff-only origin/feature/mod-003-modernization-infrastructure
+        git fetch origin feature/mod-004-native-model-replacement
+        git merge --ff-only origin/feature/mod-004-native-model-replacement
         ;;
     extract)
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
@@ -32,28 +33,58 @@ case "${1:-}" in
         python3 tools/batch_vehicle_export.py "$private_root/extracted" --output "$private_root/models" --blender
         ;;
     controller)
-        mkdir -p "$project_root/diagnostics"
+        mkdir -p "$diagnostics_root"
         python3 tools/controller_diagnostic.py --mapping-file "$mapping_path" \
-            --output "$project_root/diagnostics/controllers.json"
+            --output "$diagnostics_root/controllers.json"
         ;;
     validate-demo)
         python3 tools/validate_visual_replacement.py assets/demo/scout-01.json assets/demo/scout-01.glb \
-            --output "$project_root/diagnostics/scout-01-preflight.json"
+            --output "$diagnostics_root/scout-01-preflight.json"
+        ;;
+    validate-replacement)
+        manifest="${2:-assets/demo/scout-01.json}"
+        model="${3:-assets/demo/scout-01.glb}"
+        mkdir -p "$diagnostics_root"
+        python3 tools/validate_visual_replacement.py "$manifest" "$model" \
+            --output "$diagnostics_root/replacement-preflight.json"
+        ;;
+    capture-model)
+        model_name="${2:-M1A1}"
+        diagnostic="$private_root/models/$model_name/replacement-diagnostic.json"
+        test -f "$diagnostic" || { printf 'Missing model diagnostic: %s\n' "$diagnostic" >&2; exit 1; }
+        mkdir -p "$diagnostics_root"
+        export BTGA_MODEL_CAPTURE_SLOTS
+        BTGA_MODEL_CAPTURE_SLOTS="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(",".join(str(x) for x in sorted({r["model_slot"] for r in d["healthy_lod0_references"]})))' "$diagnostic")"
+        test -n "$BTGA_MODEL_CAPTURE_SLOTS" || { printf 'Model diagnostic contains no slots\n' >&2; exit 1; }
+        export BTGA_MODEL_CAPTURE_PATH="$diagnostics_root/$model_name-capture.jsonl"
+        export BTGA_MODEL_CAPTURE_MAX_RECORDS="${BTGA_MODEL_CAPTURE_MAX_RECORDS:-128}"
+        export BTGA_MODEL_CAPTURE_FRAMES="${BTGA_MODEL_CAPTURE_FRAMES:-300}"
+        exec bash "$repo_root/tools/modernized_local.sh" play
+        ;;
+    analyze-model)
+        model_name="${2:-M1A1}"
+        python3 tools/analyze_model_capture.py "$diagnostics_root/$model_name-capture.jsonl" \
+            "$private_root/models/$model_name/replacement-diagnostic.json" \
+            --output "$diagnostics_root/$model_name-capture-summary.json"
         ;;
     blender)
         model_name="${2:-M1A1}"
         output="$private_root/models/$model_name"
-        "${blender_command[@]}" --background --python tools/blender_inspect_tank.py -- \
+        "${blender_command[@]}" --background --python "$repo_root/tools/blender_inspect_tank.py" -- \
             --input "$output/$model_name.obj" --output "$output/$model_name-inspection.blend" \
             --glb "$output/$model_name-original-reference.glb" \
             --preview "$output/$model_name-solid.png" \
             --textured-preview "$output/$model_name-textured.png"
         ;;
     demo)
-        "${blender_command[@]}" --background --python tools/create_demo_tank.py -- \
+        "${blender_command[@]}" --background --python "$repo_root/tools/create_demo_tank.py" -- \
             --output "$project_root/independent-art/scout-01"
         ;;
     build)
+        if [[ ! -f port/pc/recomp/generated/btga.toml.sha256 ]] || \
+           [[ "$(sha256sum port/pc/recomp/btga.toml | cut -d' ' -f1)" != "$(cat port/pc/recomp/generated/btga.toml.sha256)" ]]; then
+            bash port/pc/recomp/prepare.sh
+        fi
         cmake --build build-pc-rt64 --target btga_runtime_probe --parallel 4
         ;;
     play)
@@ -66,14 +97,18 @@ case "${1:-}" in
         exec ./build-pc-rt64/BattleTanxGA --play "$rom_path"
         ;;
     archive)
-        mkdir -p "$archive_root/01-models" "$archive_root/12-technical-research" "$archive_root/13-handoff-documents"
+        mkdir -p "$archive_root/01-models" "$archive_root/04-gameplay-mechanics" \
+            "$archive_root/12-technical-research" "$archive_root/13-handoff-documents"
         cp -u assets/demo/scout-01.glb assets/demo/scout-01.png assets/demo/scout-01.json "$archive_root/01-models/"
-        cp -u docs/MOD-002-MODEL-PIPELINE.md docs/MOD-003-MODERNIZATION.md "$archive_root/12-technical-research/"
+        cp -u docs/MOD-002-MODEL-PIPELINE.md docs/MOD-003-MODERNIZATION.md \
+            docs/MOD-004-NATIVE-MODEL.md "$archive_root/12-technical-research/"
+        cp -u tools/create_demo_tank.py tools/validate_visual_replacement.py \
+            tools/preview_quality.py "$archive_root/12-technical-research/"
         cp -u docs/MOD-003-BROWSERTANX-REFERENCE.md "$archive_root/04-gameplay-mechanics/"
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|build|play|archive}\n' "$0" >&2
+        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|capture-model [NAME]|analyze-model [NAME]|build|play|archive}\n' "$0" >&2
         exit 2
         ;;
 esac

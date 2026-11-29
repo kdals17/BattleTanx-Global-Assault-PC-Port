@@ -86,10 +86,19 @@ def main():
     bpy.context.scene.render.filepath = str((args.output / "scout-01.png").resolve())
     bpy.ops.render.render(write_still=True)
     manifest = {
-        "name": "Scout-01", "origin": "independently authored procedural demonstration",
-        "units": "arbitrary Blender units", "axis": "Z up; turret and barrel point toward -Y",
+        "contract_version": 1, "name": "Scout-01", "model_id": "SCOUT-01",
+        "origin": "independently authored procedural demonstration",
+        "authorship": "independent", "format": "glb",
+        "units": "Blender units", "game_units_per_source_unit": 100.0,
+        "scale_status": "provisional; calibrate against target vehicle in-game",
+        "axis": "Z up; turret and barrel point toward -Y",
+        "coordinate_system": {"up": "+Z", "forward": "-Y", "handedness": "right"},
         "turret_pivot_xyz": list(pivot),
         "components": ["hull", "left_track", "right_track", "front_plate", "turret", "barrel", "barrel_tip"],
+        "hierarchy": {"hull": ["left_track", "right_track", "front_plate"],
+                      "turret_pivot": ["turret", "barrel", "barrel_tip"]},
+        "health_states": ["healthy"], "lods": [0],
+        "materials": ["base_color"], "fallback": "original_on_error",
         "native_replacement_status": "reference artwork only; no native renderer adapter",
     }
     (args.output / "scout-01.json").write_text(json.dumps(manifest, indent=2) + "\n")

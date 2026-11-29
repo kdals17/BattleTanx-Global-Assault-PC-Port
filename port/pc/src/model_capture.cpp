@@ -1,0 +1,216 @@
+#include "btga/model_capture.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string_view>
+
+namespace {
+constexpr std::size_t rdram_size = 8U * 1024U * 1024U;
+
+bool guest_range(std::uint32_t address, std::size_t size) {
+    const std::uint32_t segment = address & 0xE0000000U;
+    const std::size_t offset = address & 0x007FFFFFU;
+    return (segment == 0x80000000U || segment == 0xA0000000U) &&
+           size <= rdram_size && offset <= rdram_size - size;
+}
+
+std::uint32_t guest_word(const std::uint8_t* rdram, std::uint32_t address) {
+    std::uint32_t result = 0;
+    std::memcpy(&result, rdram + (address & 0x007FFFFFU), sizeof(result));
+    return result;
+}
+
+std::uint8_t guest_byte(const std::uint8_t* rdram, std::uint32_t address) {
+    return rdram[(address & 0x007FFFFFU) ^ 3U];
+}
+
+float guest_float(const std::uint8_t* rdram, std::uint32_t address) {
+    return std::bit_cast<float>(guest_word(rdram, address));
+}
+
+unsigned selected_model_lod(float x, float y, float view_x, float view_y,
+                            std::uint8_t mode) {
+    const float dx = view_x - x;
+    const float dy = view_y - y;
+    const float distance_squared = dx * dx + dy * dy;
+    if (mode == 2) return distance_squared > 90000.0F ? 1U : 0U;
+    if (mode == 3) return distance_squared > 2890000.0F ? 2U :
+                          distance_squared > 1000000.0F ? 1U : 0U;
+    return 0U;
+}
+
+unsigned bounded_environment_number(const char* name, unsigned fallback, unsigned limit) {
+    const char* value = std::getenv(name);
+    if (!value) return fallback;
+    unsigned parsed = 0;
+    const std::string_view text{value};
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || parsed == 0) {
+        return fallback;
+    }
+    return std::min(parsed, limit);
+}
+} // namespace
+
+btga::ModelCaptureConfig btga::ModelCaptureConfig::from_environment() {
+    ModelCaptureConfig config;
+    if (const char* path = std::getenv("BTGA_MODEL_CAPTURE_PATH")) config.path = path;
+    config.max_records = bounded_environment_number("BTGA_MODEL_CAPTURE_MAX_RECORDS", 128, 256);
+    config.max_frames = bounded_environment_number("BTGA_MODEL_CAPTURE_FRAMES", 300, 1800);
+    if (const char* value = std::getenv("BTGA_MODEL_CAPTURE_SLOTS")) {
+        std::string_view remaining{value};
+        while (!remaining.empty() && config.slot_count < config.slots.size()) {
+            const auto comma = remaining.find(',');
+            const auto token = remaining.substr(0, comma);
+            unsigned slot = 0;
+            const auto parsed = std::from_chars(token.data(), token.data() + token.size(), slot);
+            if (parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size() &&
+                slot < 263) config.slots[config.slot_count++] = slot;
+            if (comma == std::string_view::npos) break;
+            remaining.remove_prefix(comma + 1);
+        }
+    }
+    return config;
+}
+
+btga::ModelCapture::ModelCapture(ModelCaptureConfig config) : config_(std::move(config)) {
+    config_.max_records = std::clamp(config_.max_records, 1U, 256U);
+    config_.max_frames = std::clamp(config_.max_frames, 1U, 1800U);
+    if (config_.path.empty()) return;
+    output_.open(config_.path, std::ios::out | std::ios::trunc);
+    if (!output_) {
+        std::cerr << "BTGA model capture could not open " << config_.path << '\n';
+        return;
+    }
+    output_ << "{\"type\":\"header\",\"version\":1,\"max_records\":"
+            << config_.max_records << ",\"max_frames\":" << config_.max_frames << "}\n";
+    output_.flush();
+}
+
+unsigned btga::ModelCapture::count() const {
+    const std::lock_guard lock(mutex_);
+    return count_;
+}
+
+bool btga::ModelCapture::full() const {
+    const std::lock_guard lock(mutex_);
+    return count_ >= config_.max_records;
+}
+
+bool btga::ModelCapture::accepts_frame(std::uint32_t frame) const {
+    const std::lock_guard lock(mutex_);
+    return count_ < config_.max_records &&
+           (!started_ || frame - first_frame_ < config_.max_frames);
+}
+
+bool btga::ModelCapture::accepts_slot(std::uint32_t slot) const {
+    if (config_.slot_count == 0) return true;
+    return std::find(config_.slots.begin(), config_.slots.begin() + config_.slot_count,
+                     slot) != config_.slots.begin() + config_.slot_count;
+}
+
+bool btga::ModelCapture::record(const ModelCaptureRecord& record) {
+    if (!enabled()) return false;
+    if (!std::all_of(record.matrix.begin(), record.matrix.end(),
+                     [](float value) { return std::isfinite(value); })) return false;
+    const std::lock_guard lock(mutex_);
+    if (!started_) {
+        first_frame_ = record.frame;
+        started_ = true;
+    }
+    if (count_ >= config_.max_records || record.frame - first_frame_ >= config_.max_frames) return false;
+    output_ << "{\"type\":\"draw\",\"frame\":" << record.frame
+            << ",\"model\":" << record.model << ",\"slot\":" << record.slot
+            << ",\"transform\":" << record.transform
+            << ",\"lod_mode\":" << static_cast<unsigned>(record.lod_mode)
+            << ",\"selected_lod\":" << static_cast<unsigned>(record.selected_lod)
+            << ",\"view\":" << static_cast<unsigned>(record.view)
+            << ",\"part_count\":" << static_cast<unsigned>(record.part_count)
+            << ",\"part_list\":" << record.part_list
+            << ",\"first_part_a\":" << record.first_part_a
+            << ",\"first_part_b\":" << record.first_part_b
+            << ",\"first_part_c\":" << record.first_part_c
+            << ",\"commands\":" << record.commands
+            << ",\"first_command_w0\":" << record.first_command_w0
+            << ",\"first_command_w1\":" << record.first_command_w1
+            << ",\"command_count\":" << record.command_count
+            << ",\"override_part\":" << record.override_part
+            << ",\"render_flags\":" << record.render_flags
+            << ",\"part_transform\":" << record.part_transform << ",\"matrix\":[";
+    for (std::size_t index = 0; index < record.matrix.size(); ++index) {
+        if (index) output_ << ',';
+        output_ << record.matrix[index];
+    }
+    output_ << "]}\n";
+    output_.flush();
+    ++count_;
+    return true;
+}
+
+void btga::observe_model_draw(const std::uint8_t* rdram, std::uint32_t model,
+                              std::uint32_t object, std::uint32_t stack,
+                              std::uint32_t render_flags, ModelCapture& capture) {
+    if (!capture.enabled() || !rdram) return;
+    const std::uint32_t frame = guest_word(rdram, 0x8021945CU);
+    if (!capture.accepts_frame(frame)) return;
+    if (!guest_range(model, 16) || !guest_range(object, 64) || !guest_range(stack, 0x28)) return;
+    const std::uint32_t lods = guest_word(rdram, model);
+    if (!guest_range(lods, 8)) return;
+    std::uint32_t slot = 0xFFFFFFFFU;
+    for (unsigned candidate = 0; candidate < 263; ++candidate) {
+        if (guest_word(rdram, 0x803A53A0U + candidate * 4U) == model) {
+            slot = candidate;
+            break;
+        }
+    }
+    if (!capture.accepts_slot(slot)) return;
+    const std::uint8_t lod_mode = guest_byte(rdram, model + 12);
+    const std::uint32_t mask = guest_word(rdram, stack + 0x14);
+    const std::uint8_t player_count = std::min(guest_byte(rdram, 0x802194A5U),
+                                                static_cast<std::uint8_t>(4));
+    const float x = guest_float(rdram, object + 0x30);
+    const float y = guest_float(rdram, object + 0x38);
+    for (unsigned view = 0; view < player_count; ++view) {
+        if ((mask & (1U << view)) == 0) continue;
+        const std::uint32_t view_address = 0x802194B0U + view * 0x28U;
+        const unsigned lod = selected_model_lod(
+            x, y, guest_float(rdram, view_address),
+            guest_float(rdram, view_address + 4), lod_mode);
+        if (!guest_range(lods + lod * 8U, 8)) continue;
+        const std::uint32_t part_list = guest_word(rdram, lods + lod * 8U);
+        const std::uint8_t part_count = guest_byte(rdram, lods + lod * 8U + 4);
+        ModelCaptureRecord record;
+        record.frame = frame;
+        record.model = model;
+        record.slot = slot;
+        record.transform = object;
+        record.part_list = part_list;
+        record.lod_mode = lod_mode;
+        record.selected_lod = static_cast<std::uint8_t>(lod);
+        record.view = static_cast<std::uint8_t>(view);
+        record.part_count = part_count;
+        record.commands = guest_word(rdram, stack + 0x18);
+        record.command_count = guest_word(rdram, stack + 0x1C);
+        if (record.command_count && guest_range(record.commands, 8)) {
+            record.first_command_w0 = guest_word(rdram, record.commands);
+            record.first_command_w1 = guest_word(rdram, record.commands + 4);
+        }
+        record.override_part = guest_word(rdram, stack + 0x20);
+        record.render_flags = render_flags;
+        record.part_transform = guest_word(rdram, stack + 0x24);
+        if (part_count && guest_range(part_list, 12)) {
+            record.first_part_a = guest_word(rdram, part_list);
+            record.first_part_b = guest_word(rdram, part_list + 4);
+            record.first_part_c = guest_word(rdram, part_list + 8);
+        }
+        for (unsigned index = 0; index < record.matrix.size(); ++index) {
+            record.matrix[index] = guest_float(rdram, object + index * 4);
+        }
+        capture.record(record);
+    }
+}

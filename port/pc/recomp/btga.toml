@@ -34,6 +34,15 @@ ignored = [
     "MusSetMasterVolume",
 ]
 
+# Observe the actual model draw entry before translated code selects LODs.
+# The hook is dormant unless BTGA_MODEL_CAPTURE_PATH names a writable JSONL file.
+[[patches.hook]]
+func = "func_800AE184"
+before_vram = 0x800AE184
+text = """
+    { extern void btga_capture_model_draw(uint8_t *rdram, recomp_context *ctx); btga_capture_model_draw(rdram, ctx); }
+"""
+
 # A pre-boot online session must not seed gameplay from each machine's wall
 # clock. Both peers negotiate this value before either enters N64 code.
 [[patches.hook]]

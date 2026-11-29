@@ -42,6 +42,7 @@ add_library(btga_pc_core
     src/input_sync.cpp
     src/lzari.cpp
     src/master_client.cpp
+    src/model_capture.cpp
     src/online_bootstrap.cpp
     src/online_local_view.cpp
     src/online_multiplayer.cpp
@@ -86,6 +87,10 @@ enable_testing()
 add_executable(btga_pc_tests tests/core_tests.cpp)
 target_link_libraries(btga_pc_tests PRIVATE btga_pc_core)
 add_test(NAME btga_pc_core COMMAND btga_pc_tests)
+
+add_executable(btga_model_capture_tests tests/model_capture_tests.cpp)
+target_link_libraries(btga_model_capture_tests PRIVATE btga_pc_core)
+add_test(NAME btga_model_capture COMMAND btga_model_capture_tests)
 
 add_executable(btga_bootstrap_recovery_tests tests/bootstrap_recovery_tests.cpp)
 target_link_libraries(btga_bootstrap_recovery_tests PRIVATE btga_pc_core)

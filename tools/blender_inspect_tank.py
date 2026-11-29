@@ -7,6 +7,8 @@ from pathlib import Path
 
 import bpy
 from mathutils import Vector
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from preview_quality import assess_pixels
 
 
 def main():
@@ -75,10 +77,15 @@ def main():
     bpy.context.collection.objects.link(light)
     light.location = center + Vector((extent, -extent * 0.5, extent))
     light.rotation_euler = (center - light.location).to_track_quat("-Z", "Y").to_euler()
-    light_data.energy = 1500
+    light_data.energy = 1500 * max((extent / 5) ** 2, 1)
     light_data.shape = "DISK"
     light_data.size = extent
     light.hide_set(True)
+    world = bpy.data.worlds.new("Inspection ambient light")
+    world.use_nodes = True
+    world.node_tree.nodes.get("Background").inputs["Color"].default_value = (1, 1, 1, 1)
+    world.node_tree.nodes.get("Background").inputs["Strength"].default_value = 0.8
+    bpy.context.scene.world = world
     bpy.context.scene.render.resolution_x = 900
     bpy.context.scene.render.resolution_y = 700
     for screen in bpy.data.screens:
@@ -109,6 +116,12 @@ def main():
         bpy.context.view_layer.cycles.use_denoising = False
         bpy.context.scene.render.filepath = str(args.textured_preview.resolve())
         bpy.ops.render.render(write_still=True)
+        rendered = bpy.data.images.load(str(args.textured_preview.resolve()), check_existing=False)
+        quality = assess_pixels(rendered.pixels, rendered.size[0], rendered.size[1], rendered.channels)
+        bpy.data.images.remove(rendered)
+        print(f"Textured preview quality: {quality}")
+        if not quality["acceptable"]:
+            raise RuntimeError("Textured preview is blank or nearly black")
     if args.glb:
         args.glb.parent.mkdir(parents=True, exist_ok=True)
         bpy.ops.object.select_all(action="DESELECT")

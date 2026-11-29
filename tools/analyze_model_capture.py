@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Validate bounded native draw capture and correlate slots with an exported model."""
+
+import argparse
+import json
+import math
+from collections import Counter
+from pathlib import Path
+
+
+def analyze(lines: list[str], manifest: dict) -> dict:
+    if not lines:
+        raise ValueError("Capture is empty")
+    header = json.loads(lines[0])
+    if header.get("type") != "header" or header.get("version") != 1:
+        raise ValueError("Capture header is unsupported")
+    limit = header.get("max_records")
+    if not isinstance(limit, int) or not 1 <= limit <= 256 or len(lines) - 1 > limit:
+        raise ValueError("Capture record limit is invalid or exceeded")
+    frames = header.get("max_frames")
+    if not isinstance(frames, int) or not 1 <= frames <= 1800:
+        raise ValueError("Capture frame limit is invalid")
+    expected_slots = {entry["model_slot"] for entry in manifest["healthy_lod0_references"]}
+    draws = []
+    for line in lines[1:]:
+        draw = json.loads(line)
+        if draw.get("type") != "draw" or not isinstance(draw.get("frame"), int):
+            raise ValueError("Malformed draw record")
+        matrix = draw.get("matrix")
+        if not isinstance(matrix, list) or len(matrix) != 16 or not all(
+            isinstance(value, (int, float)) and math.isfinite(value) for value in matrix
+        ):
+            raise ValueError("Draw transform is invalid")
+        if not isinstance(draw.get("slot"), int) or not (0 <= draw["slot"] < 263
+                                                       or draw["slot"] == 0xFFFFFFFF):
+            raise ValueError("Draw slot is invalid")
+        if not isinstance(draw.get("selected_lod"), int) or not 0 <= draw["selected_lod"] <= 3:
+            raise ValueError("Draw LOD is invalid")
+        draws.append(draw)
+    if draws and draws[-1]["frame"] - draws[0]["frame"] >= frames:
+        raise ValueError("Capture frame limit was exceeded")
+    slot_counts = Counter(draw["slot"] for draw in draws if draw["slot"] != 0xFFFFFFFF)
+    lod_counts = Counter(draw["selected_lod"] for draw in draws)
+    return {
+        "model": manifest["model"],
+        "draw_count": len(draws),
+        "matched_slots": sorted(expected_slots & slot_counts.keys()),
+        "missing_slots": sorted(expected_slots - slot_counts.keys()),
+        "unexpected_slots": sorted(slot_counts.keys() - expected_slots),
+        "unresolved_draws": sum(draw["slot"] == 0xFFFFFFFF for draw in draws),
+        "slot_counts": dict(sorted(slot_counts.items())),
+        "lod_counts": dict(sorted(lod_counts.items())),
+        "unique_model_addresses": len({draw["model"] for draw in draws}),
+        "first_frame": draws[0]["frame"] if draws else None,
+        "last_frame": draws[-1]["frame"] if draws else None,
+        "sample": [{key: draw[key] for key in (
+            "slot", "model", "selected_lod", "part_count", "part_list",
+            "first_part_a", "first_part_b", "first_part_c", "render_flags", "part_transform",
+            "commands", "command_count", "first_command_w0", "first_command_w1", "matrix")}
+            for draw in draws[: min(8, len(draws))]],
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("capture", type=Path)
+    parser.add_argument("diagnostic", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    lines = args.capture.read_text().splitlines()
+    report = analyze(lines, json.loads(args.diagnostic.read_text()))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"{report['draw_count']} draw records; {len(report['matched_slots'])} expected slots seen")
+
+
+if __name__ == "__main__":
+    main()

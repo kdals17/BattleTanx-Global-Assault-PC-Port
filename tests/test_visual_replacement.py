@@ -26,6 +26,20 @@ class VisualReplacementTests(unittest.TestCase):
         report = validate(manifest, glb_document(directory / "scout-01.glb"))
         self.assertEqual(report["selection"], "original_fallback")
 
+    def test_bad_scale_chooses_original(self):
+        directory = ROOT / "assets/demo"
+        manifest = json.loads((directory / "scout-01.json").read_text())
+        manifest["game_units_per_source_unit"] = -1
+        report = validate(manifest, glb_document(directory / "scout-01.glb"))
+        self.assertEqual(report["selection"], "original_fallback")
+
+    def test_bad_hierarchy_chooses_original(self):
+        directory = ROOT / "assets/demo"
+        manifest = json.loads((directory / "scout-01.json").read_text())
+        manifest["hierarchy"].pop("turret_pivot")
+        report = validate(manifest, glb_document(directory / "scout-01.glb"))
+        self.assertEqual(report["selection"], "original_fallback")
+
     def test_bad_glb_header(self):
         with self.assertRaises(ValueError):
             glb_document(ROOT / "assets/demo/scout-01.json")
