@@ -106,6 +106,11 @@ unsigned bounded_environment_number(const char* name, unsigned fallback, unsigne
 btga::ModelCaptureConfig btga::ModelCaptureConfig::from_environment() {
     ModelCaptureConfig config;
     if (const char* path = std::getenv("BTGA_MODEL_CAPTURE_PATH")) config.path = path;
+    if (const char* mode = std::getenv("BTGA_HULL_COMPARISON")) {
+        const std::string_view value{mode};
+        if (value == "original" || value == "descriptor" || value == "relocated" ||
+            value == "inherited" || value == "neutral" || value == "box") config.mode = mode;
+    }
     config.max_records = bounded_environment_number("BTGA_MODEL_CAPTURE_MAX_RECORDS", 128, 256);
     config.max_frames = bounded_environment_number("BTGA_MODEL_CAPTURE_FRAMES", 1200, 1800);
     config.interval = bounded_environment_number("BTGA_MODEL_CAPTURE_INTERVAL", 30, 1800);
@@ -142,7 +147,9 @@ btga::ModelCapture::ModelCapture(ModelCaptureConfig config) : config_(std::move(
             << config_.max_records << ",\"max_frames\":" << config_.max_frames
             << ",\"frame_source\":\"graphics_pool_reset\",\"interval\":" << config_.interval
             << ",\"per_frame\":" << config_.per_frame << ",\"delay\":" << config_.delay
-            << ",\"commands_scope\":\"prefix_only\"}\n";
+            << ",\"commands_scope\":\"prefix_only\"";
+    if (!config_.mode.empty()) output_ << ",\"mode\":\"" << config_.mode << '"';
+    output_ << "}\n";
     output_.flush();
 }
 

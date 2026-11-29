@@ -95,7 +95,8 @@ add_test(NAME btga_model_capture COMMAND btga_model_capture_tests)
 add_executable(btga_model_replacement_tests tests/model_replacement_tests.cpp)
 target_link_libraries(btga_model_replacement_tests PRIVATE btga_pc_core)
 add_test(NAME btga_model_replacement COMMAND btga_model_replacement_tests
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-wedge.hull")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-wedge.hull"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/diagnostic-box.hull")
 
 add_executable(btga_bootstrap_recovery_tests tests/bootstrap_recovery_tests.cpp)
 target_link_libraries(btga_bootstrap_recovery_tests PRIVATE btga_pc_core)

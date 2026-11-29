@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from tools.analyze_model_capture import analyze
+from tools.analyze_model_capture import analyze, queue_samples
 
 
 class AnalyzeCaptureTests(unittest.TestCase):
@@ -33,6 +33,25 @@ class AnalyzeCaptureTests(unittest.TestCase):
         self.draw["matrix"][0] = float("nan")
         with self.assertRaisesRegex(ValueError, "transform"):
             analyze([self.header, json.dumps(self.draw)], self.manifest)
+
+    def test_distributes_hull_samples_and_preserves_queue_matrix(self):
+        header = json.dumps({"type": "header", "version": 1, "max_records": 16,
+                             "max_frames": 1800, "mode": "descriptor"})
+        frames = (1, 2, 3, 5, 300, 301, 600, 900, 1200)
+        draws = [{**self.draw, "frame": frame, "matrix": [frame] * 16,
+                  "replacement_model": 88, "selected_lod": 0 if frame >= 600 else 2}
+                 for frame in frames]
+        queue = queue_samples(['BTGA_QUEUE {"frame":1200,"bank":2,"queue_matrix":[1,2,3]}'])
+        report = analyze([header, *(json.dumps(draw) for draw in draws)], self.manifest, queue)
+        self.assertEqual(report["mode"], "descriptor")
+        self.assertEqual(report["hull_lod_counts"], {0: 3, 2: 6})
+        self.assertEqual(report["distinct_hull_matrices"], 9)
+        self.assertEqual(report["queue_samples"][0]["bank"], 2)
+        self.assertIn(("late", 1200), [(d["sample_phase"], d["frame"]) for d in report["sample"]])
+
+    def test_caps_queue_samples(self):
+        with self.assertRaisesRegex(ValueError, "Queue sample limit"):
+            queue_samples(['BTGA_QUEUE {"frame":1}'] * 13)
 
 
 if __name__ == "__main__":

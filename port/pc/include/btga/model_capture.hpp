@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <string>
 
 namespace btga {
 
@@ -17,6 +18,7 @@ struct ModelCaptureConfig {
     unsigned delay = 0;
     std::array<std::uint32_t, 32> slots{};
     unsigned slot_count = 0;
+    std::string mode;
     static ModelCaptureConfig from_environment();
 };
 

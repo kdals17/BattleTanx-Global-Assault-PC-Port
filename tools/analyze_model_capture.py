@@ -8,7 +8,44 @@ from collections import Counter
 from pathlib import Path
 
 
-def analyze(lines: list[str], manifest: dict) -> dict:
+def representative_draws(draws):
+    hulls = [draw for draw in draws if draw["slot"] == 1] or draws
+    frames = sorted({draw["frame"] for draw in hulls})
+    result = []
+    for label, start, end in (
+        ("early", 0, (len(frames) + 2) // 3),
+        ("middle", (len(frames) + 2) // 3, (2 * len(frames) + 2) // 3),
+        ("late", (2 * len(frames) + 2) // 3, len(frames)),
+    ):
+        selected = set(frames[start:end])
+        seen = set()
+        count = 0
+        phase_draws = [draw for draw in hulls if draw["frame"] in selected]
+        if label == "late":
+            phase_draws.reverse()
+        for draw in phase_draws:
+            identity = (draw["selected_lod"], tuple(draw["matrix"]))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            result.append({"sample_phase": label, **draw})
+            count += 1
+            if count == 3:
+                break
+    return result
+
+
+def queue_samples(lines):
+    samples = []
+    for line in lines:
+        if line.startswith("BTGA_QUEUE "):
+            if len(samples) == 12:
+                raise ValueError("Queue sample limit exceeded")
+            samples.append(json.loads(line.removeprefix("BTGA_QUEUE ")))
+    return samples
+
+
+def analyze(lines: list[str], manifest: dict, submissions=()) -> dict:
     if not lines:
         raise ValueError("Capture is empty")
     header = json.loads(lines[0])
@@ -47,8 +84,16 @@ def analyze(lines: list[str], manifest: dict) -> dict:
         raise ValueError("Capture per-frame limit is invalid or exceeded")
     slot_counts = Counter(draw["slot"] for draw in draws if draw["slot"] != 0xFFFFFFFF)
     lod_counts = Counter(draw["selected_lod"] for draw in draws)
+    hulls = [draw for draw in draws if draw["slot"] == 1]
+    observed_bounds = {}
+    for lod in sorted({draw["selected_lod"] for draw in hulls}):
+        bounds = [tuple(draw["original_vertex_bounds"]) for draw in hulls
+                  if draw["selected_lod"] == lod and draw.get("original_vertices_read")]
+        if bounds:
+            observed_bounds[lod] = sorted(set(bounds))[:4]
     return {
         "model": manifest["model"],
+        "mode": header.get("mode", "unspecified"),
         "draw_count": len(draws),
         "replacement_draw_count": sum(bool(draw.get("replacement_model")) for draw in draws),
         "sampled_frame_count": len(frame_counts),
@@ -60,17 +105,14 @@ def analyze(lines: list[str], manifest: dict) -> dict:
         "unresolved_draws": sum(draw["slot"] == 0xFFFFFFFF for draw in draws),
         "slot_counts": dict(sorted(slot_counts.items())),
         "lod_counts": dict(sorted(lod_counts.items())),
+        "hull_lod_counts": dict(sorted(Counter(draw["selected_lod"] for draw in hulls).items())),
+        "original_bounds_by_lod": observed_bounds,
         "unique_model_addresses": len({draw["model"] for draw in draws}),
         "first_frame": draws[0]["frame"] if draws else None,
         "last_frame": draws[-1]["frame"] if draws else None,
-        "sample": [{key: draw[key] for key in (
-            "slot", "model", "selected_lod", "part_count", "part_list",
-            "first_part_a", "first_part_b", "first_part_c", "render_flags", "part_transform",
-            "commands", "command_count", "first_command_w0", "first_command_w1", "matrix")}
-            | {key: draw[key] for key in (
-                "frame", "replacement_model", "model_xz_bounds", "original_vertices_read",
-                "original_lists_completed", "original_vertex_bounds") if key in draw}
-            for draw in draws[: min(8, len(draws))]],
+        "distinct_hull_matrices": len({tuple(draw["matrix"]) for draw in hulls}),
+        "queue_samples": list(submissions),
+        "sample": representative_draws(draws),
     }
 
 
@@ -78,10 +120,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("diagnostic", type=Path)
+    parser.add_argument("--submission-log", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     lines = args.capture.read_text().splitlines()
-    report = analyze(lines, json.loads(args.diagnostic.read_text()))
+    samples = []
+    if args.submission_log:
+        with args.submission_log.open() as source:
+            samples = queue_samples(source)
+    report = analyze(lines, json.loads(args.diagnostic.read_text()), samples)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print(f"{report['draw_count']} draw records; {len(report['matched_slots'])} expected slots seen")

@@ -58,6 +58,14 @@ text = """
     { extern void btga_model_draw_frame(void); btga_model_draw_frame(); }
 """
 
+# Observe the queue's 16.16 matrix load before it is appended to the main list.
+[[patches.hook]]
+func = "func_8007AC34"
+before_vram = 0x8007AC34
+text = """
+    { extern void btga_note_hull_matrix(recomp_context *ctx); btga_note_hull_matrix(ctx); }
+"""
+
 [[patches.hook]]
 func = "func_8007ACF8"
 before_vram = 0x8007ACF8

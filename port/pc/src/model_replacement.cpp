@@ -251,6 +251,186 @@ bool same_bank(std::uint32_t first, std::uint32_t second) {
 }
 } // namespace
 
+int btga::hull_arena_bank(std::uint32_t address) {
+    return arena_range(address, 1) ? static_cast<int>((address - arena_base) / arena_bank_size) : -1;
+}
+
+bool btga::copy_hull_descriptor(std::span<std::uint8_t> memory, std::uint32_t address,
+                                std::uint32_t model) {
+    if (!in_arena(memory, address, hull_descriptor_bytes) ||
+        !range(memory, model, hull_descriptor_bytes) ||
+        arena_range(model, 1) || !range(memory, hull_slot_address, 4) ||
+        word(memory, hull_slot_address) != model) return false;
+    std::memcpy(memory.data() + (address - 0x80000000U),
+                memory.data() + (model - 0x80000000U), hull_descriptor_bytes);
+    return true;
+}
+
+namespace {
+constexpr std::uint32_t relocated_marker = 0x4D303037;
+constexpr unsigned max_relocated_words = 8192;
+
+std::uint32_t unwrap_hull_list(std::span<const std::uint8_t> memory, std::uint32_t address) {
+    if (in_arena(memory, address, 16) && word(memory, address + 8) == 0xDE010000) {
+        return word(memory, address + 12);
+    }
+    return address;
+}
+} // namespace
+
+std::optional<btga::HullRelocation> btga::HullRelocation::make(
+    std::span<const std::uint8_t> memory, std::uint32_t model) {
+    if (!range(memory, hull_slot_address, 4) || word(memory, hull_slot_address) != model ||
+        !range(memory, model, hull_descriptor_bytes)) return std::nullopt;
+
+    const auto lod_count = word(memory, model + 12) >> 24;
+    const auto lods = word(memory, model);
+    if (!lod_count || lod_count > 3 || !range(memory, lods, lod_count * 8)) return std::nullopt;
+
+    HullRelocation result;
+    auto& words = result.words_;
+    words = {16, word(memory, model + 4), word(memory, model + 8), word(memory, model + 12)};
+    words.resize(4 + 2 * lod_count);
+    result.pointers_.push_back(0);
+    // Distinct LODs can share a C list. Keep one relocated list per source address.
+    std::vector<std::pair<std::uint32_t, unsigned>> geometry_offsets;
+
+    const auto pointer = [&](unsigned entry, unsigned target) {
+        words[entry] = target * 4;
+        result.pointers_.push_back(entry);
+    };
+    for (unsigned lod = 0; lod < lod_count; ++lod) {
+        const auto parts = word(memory, lods + lod * 8);
+        const auto count_word = word(memory, lods + lod * 8 + 4);
+        const auto count = count_word >> 24;
+        if (!count || count > 16 || !range(memory, parts, count * 12)) return std::nullopt;
+
+        const auto part_base = static_cast<unsigned>(words.size());
+        pointer(4 + lod * 2, part_base);
+        words[5 + lod * 2] = count_word;
+        words.resize(words.size() + ((count * 3 + 1) & ~1U));
+        for (unsigned index = 0; index < count; ++index) {
+            const auto part = parts + index * 12;
+            const auto target = part_base + index * 3;
+            words[target] = word(memory, part);
+            words[target + 1] = word(memory, part + 4);
+            const auto geometry = word(memory, part + 8);
+            const auto seen = std::find_if(geometry_offsets.begin(), geometry_offsets.end(),
+                [&](const auto& item) { return item.first == geometry; });
+            if (seen != geometry_offsets.end()) {
+                pointer(target + 2, seen->second);
+                continue;
+            }
+            const auto list_base = static_cast<unsigned>(words.size());
+            geometry_offsets.emplace_back(geometry, list_base);
+            pointer(target + 2, list_base);
+            words.insert(words.end(), {0, relocated_marker});
+
+            struct Load { unsigned entry; std::uint32_t source; unsigned count; };
+            std::vector<Load> loads;
+            std::uint32_t populated_slots = 0;
+            bool ended = false;
+            bool drew = false;
+            for (unsigned cmd = 0; cmd < 64; ++cmd) {
+                const auto address = geometry + 8 * cmd;
+                if (!range(memory, address, 8) || (address & 7U)) return std::nullopt;
+                const auto w0 = word(memory, address), w1 = word(memory, address + 4);
+                if (w0 == 0xDF000000 && w1 == 0) {
+                    words.insert(words.end(), {w0, w1});
+                    ended = true;
+                    break;
+                }
+                if ((w0 >> 24) == 1) {
+                    const auto n = (w0 >> 12) & 255U, end = (w0 >> 1) & 127U;
+                    if (!n || n > end || end > 32 || (w1 & 7U) ||
+                        !range(memory, w1, n * 16) ||
+                        w0 != (0x01000000U | (n << 12) | (end << 1))) return std::nullopt;
+                    for (unsigned slot = end - n; slot < end; ++slot) populated_slots |= 1U << slot;
+                    loads.push_back({static_cast<unsigned>(words.size()) + 1, w1, n});
+                    words.insert(words.end(), {0x01000000U | (n << 12) | (end << 1), 0});
+                } else if ((w0 >> 24) == 5 && w1 == 0 && !(w0 & 0x00010101U)) {
+                    const auto a = (w0 >> 17) & 127U, b = (w0 >> 9) & 127U, c = (w0 >> 1) & 127U;
+                    if (a >= 32 || b >= 32 || c >= 32 ||
+                        !(populated_slots & (1U << a)) || !(populated_slots & (1U << b)) ||
+                        !(populated_slots & (1U << c))) return std::nullopt;
+                    words.insert(words.end(), {0x05000000U | (a << 17) | (b << 9) | (c << 1), 0});
+                    drew = true;
+                } else {
+                    // Branches, state commands and other opcodes need their original interpretation.
+                    return std::nullopt;
+                }
+            }
+            if (!ended || !drew || words.size() > max_relocated_words) return std::nullopt;
+            for (const auto& load : loads) {
+                const auto count_words = load.count * 4;
+                if (words.size() + count_words > max_relocated_words) return std::nullopt;
+                pointer(load.entry, static_cast<unsigned>(words.size()));
+                for (unsigned w = 0; w < count_words; ++w) {
+                    words.push_back(word(memory, load.source + w * 4));
+                }
+            }
+        }
+    }
+    return result;
+}
+
+bool btga::HullRelocation::write(std::span<std::uint8_t> memory, std::uint32_t address) const {
+    const auto bytes = slots() * 8;
+    if (!bytes || !in_arena(memory, address, bytes)) return false;
+    auto* output = memory.data() + (address - 0x80000000U);
+    std::memcpy(output, words_.data(), bytes);
+    for (auto entry : pointers_) {
+        const auto fixed = address + words_[entry];
+        std::memcpy(output + entry * 4, &fixed, sizeof(fixed));
+    }
+    return true;
+}
+
+std::optional<std::uint32_t> btga::relocated_hull_submission(
+    std::span<const std::uint8_t> memory, std::uint32_t address) {
+    const auto entry = address;
+    address = unwrap_hull_list(memory, address);
+    if (!in_arena(memory, entry, 8) || !in_arena(memory, address, 8) ||
+        !same_bank(entry, address) || word(memory, address) != 0 ||
+        word(memory, address + 4) != relocated_marker) return std::nullopt;
+    return address;
+}
+
+std::optional<std::uint32_t> btga::original_hull_submission(
+    std::span<const std::uint8_t> memory, std::uint32_t address) {
+    if (!range(memory, hull_slot_address, 4)) return std::nullopt;
+    const auto model = word(memory, hull_slot_address);
+    if (!range(memory, model, hull_descriptor_bytes)) return std::nullopt;
+    const auto lod_count = word(memory, model + 12) >> 24;
+    const auto lods = word(memory, model);
+    if (!lod_count || lod_count > 3 || !range(memory, lods, lod_count * 8)) return std::nullopt;
+    const auto direct = address;
+    address = unwrap_hull_list(memory, address);
+    for (unsigned lod = 0; lod < lod_count; ++lod) {
+        const auto parts = word(memory, lods + lod * 8);
+        const auto count = word(memory, lods + lod * 8 + 4) >> 24;
+        if (!count || !range(memory, parts, count * 12)) continue;
+        for (unsigned index = 0; index < count; ++index) {
+            const auto geometry = word(memory, parts + index * 12 + 8);
+            if (geometry && (address == geometry || direct == geometry)) return geometry;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::array<double, 16>> btga::decode_hull_matrix(
+    std::span<const std::uint8_t> memory, std::uint32_t address) {
+    if ((address & 7U) || !range(memory, address, 64)) return std::nullopt;
+    std::array<double, 16> result;
+    for (unsigned i = 0; i < result.size(); ++i) {
+        const auto shift = (i & 1U) ? 0U : 16U;
+        const auto integer = (word(memory, address + (i / 2) * 4) >> shift) & 0xFFFF;
+        const auto fraction = (word(memory, address + 32 + (i / 2) * 4) >> shift) & 0xFFFF;
+        result[i] = std::bit_cast<std::int32_t>((integer << 16) | fraction) / 65536.0;
+    }
+    return result;
+}
+
 std::optional<btga::HullSubmission> btga::inspect_hull_submission(
     std::span<const std::uint8_t> memory, std::uint32_t address) {
     if (!in_arena(memory, address, 16)) return std::nullopt;

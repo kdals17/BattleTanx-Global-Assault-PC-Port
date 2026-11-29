@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace btga {
 
@@ -44,6 +45,33 @@ HullBounds hull_bounds(const HullMesh& mesh);
 unsigned hull_allocation_slots(const HullMesh& mesh, HullMaterial material);
 std::optional<HullSubmission> inspect_hull_submission(std::span<const std::uint8_t> memory,
                                                      std::uint32_t address);
+
+int hull_arena_bank(std::uint32_t address);
+
+inline constexpr unsigned hull_descriptor_bytes = 16;
+
+bool copy_hull_descriptor(std::span<std::uint8_t> memory, std::uint32_t address,
+                          std::uint32_t model);
+// A bounded plan for a direct VTX/TRI1/ENDDL original hull. Bytes stay in
+// the current process and the translated graphics arena.
+class HullRelocation {
+public:
+    static std::optional<HullRelocation> make(std::span<const std::uint8_t> memory,
+                                               std::uint32_t model);
+    unsigned slots() const { return static_cast<unsigned>(words_.size() / 2); }
+    bool write(std::span<std::uint8_t> memory, std::uint32_t address) const;
+
+private:
+    std::vector<std::uint32_t> words_;
+    std::vector<unsigned> pointers_;
+};
+
+std::optional<std::uint32_t> relocated_hull_submission(std::span<const std::uint8_t> memory,
+                                                       std::uint32_t address);
+std::optional<std::uint32_t> original_hull_submission(std::span<const std::uint8_t> memory,
+                                                      std::uint32_t address);
+std::optional<std::array<double, 16>> decode_hull_matrix(std::span<const std::uint8_t> memory,
+                                                         std::uint32_t address);
 
 bool is_hull_draw(std::span<const std::uint8_t> memory, std::uint32_t model,
                   std::uint32_t object, std::uint32_t stack, std::uint32_t flags);

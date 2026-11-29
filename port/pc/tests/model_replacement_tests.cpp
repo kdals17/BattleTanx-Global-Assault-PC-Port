@@ -23,7 +23,24 @@ std::uint32_t access(std::vector<std::uint8_t>& memory, std::uint32_t guest,
 } // namespace
 
 int main(int argc, char** argv) {
-    require(argc == 2, "expected demo asset argument");
+    require(argc == 3, "expected wedge and box asset arguments");
+    const auto box = btga::load_hull_mesh(argv[2]);
+    require(box && box->vertex_count == 8 && box->triangle_count == 12, "invalid diagnostic box");
+    const auto box_bounds = btga::hull_bounds(*box);
+    require(box_bounds.minimum == std::array{-24, 0, -47} &&
+            box_bounds.maximum == std::array{24, 26, 47}, "incorrect diagnostic box bounds");
+    unsigned edges[8][8]{};
+    for (unsigned index = 0; index < box->triangle_count; ++index) {
+        const auto [a, b, c] = box->triangles[index];
+        ++edges[a][b];
+        ++edges[b][c];
+        ++edges[c][a];
+    }
+    for (unsigned a = 0; a < 8; ++a) {
+        for (unsigned b = 0; b < 8; ++b) {
+            require(edges[a][b] == edges[b][a] && edges[a][b] <= 1, "box edge is open or duplicated");
+        }
+    }
     const auto mesh = btga::load_hull_mesh(argv[1]);
     require(mesh && mesh->vertex_count == 8 && mesh->triangle_count == 12, "invalid bundled hull");
     std::istringstream invalid("MOD005-HULL 1 3 1 0 0 0 1 0 0 0 1 0 0 1 3");
@@ -118,5 +135,60 @@ int main(int argc, char** argv) {
     access(memory, state_pop, 0x6400002A);
     access(memory, neutral_dl + 72, 0x0500FE00);
     require(!btga::inspect_hull_submission(memory, neutral_dl), "out-of-range encoded index accepted");
+    constexpr std::uint32_t copy = destination + 0xA00;
+    require(btga::copy_hull_descriptor(memory, copy, original), "descriptor control rejected");
+    for (unsigned offset = 0; offset < 16; offset += 4) {
+        require(access(memory, copy + offset) == access(memory, original + offset),
+                "descriptor control changed original LOD pointer or metadata");
+    }
+    require(!btga::copy_hull_descriptor(memory, copy + 4, original), "unaligned descriptor accepted");
+    require(!btga::copy_hull_descriptor(memory, copy, original + 16), "unrelated slot accepted");
+    require(btga::original_hull_submission(memory, geometry) == geometry,
+            "original geometry association missing");
+
+    constexpr std::uint32_t source_dl = 0x80304000, source_vertices = source_dl + 24;
+    access(memory, source_dl, 0x01003006);
+    access(memory, source_dl + 4, source_vertices);
+    access(memory, source_dl + 8, 0x05000204);
+    access(memory, source_dl + 16, 0xDF000000);
+    for (unsigned i = 0; i < 12; ++i) access(memory, source_vertices + 4 * i, i + 1);
+    for (unsigned lod = 0; lod < 3; ++lod) {
+        access(memory, lods + lod * 8 + 4, 0x01000000);
+        access(memory, parts + lod * 12 + 8, source_dl);
+    }
+    const auto relocated = btga::HullRelocation::make(memory, original);
+    require(relocated.has_value(), "valid direct lists could not be re-encoded");
+    constexpr std::uint32_t relocated_address = destination + 0x1000;
+    require(!relocated->write(memory, destination + 0xFFF8), "relocation crossed bank boundary");
+    require(relocated->write(memory, relocated_address), "could not write relocated geometry");
+    const auto new_lods = access(memory, relocated_address);
+    const auto new_parts = access(memory, new_lods);
+    const auto new_dl = access(memory, new_parts + 8);
+    const auto new_vertices = access(memory, new_dl + 12);
+    require(btga::relocated_hull_submission(memory, new_dl) == new_dl, "not recognized as relocated");
+    require(access(memory, new_parts) == access(memory, parts) &&
+            access(memory, new_parts + 4) == access(memory, parts + 4), "relocation changed material");
+    require(access(memory, new_dl + 8) == 0x01003006 &&
+            access(memory, new_dl + 16) == 0x05000204 &&
+            access(memory, new_dl + 24) == 0xDF000000, "relocation changed draw commands");
+    require(new_vertices != source_vertices && new_vertices % 8 == 0, "incorrect relocated DMA pointer");
+    for (unsigned i = 0; i < 12; ++i) {
+        require(access(memory, new_vertices + 4 * i) == access(memory, source_vertices + 4 * i),
+                "relocation changed vertex data");
+    }
+    require(access(memory, parts + 8) == source_dl, "relocation modified the source part");
+    access(memory, source_dl + 8, 0x05000206);
+    require(!btga::HullRelocation::make(memory, original), "unloaded index accepted");
+    access(memory, source_dl + 8, 0xDE000000);
+    require(!btga::HullRelocation::make(memory, original), "nested list accepted");
+
+    constexpr std::uint32_t matrix_addr = 0x80305000;
+    access(memory, matrix_addr, 0x00010000);
+    access(memory, matrix_addr + 24, 0xFFFE0040);
+    access(memory, matrix_addr + 56, 0x80004000);
+    const auto matrix = btga::decode_hull_matrix(memory, matrix_addr);
+    require(matrix && (*matrix)[0] == 1.0 && (*matrix)[12] == -1.5 && (*matrix)[13] == 64.25,
+            "fixed-point matrix decoded incorrectly");
+    require(!btga::decode_hull_matrix(memory, matrix_addr + 2), "unaligned matrix accepted");
     std::cout << "Hull adapter checks passed\n";
 }
