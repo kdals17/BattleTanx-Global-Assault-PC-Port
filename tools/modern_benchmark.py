@@ -236,8 +236,9 @@ def pack_counts():
         counts = report["counts"]
         limits = dict.fromkeys(("source_hashes", "enhanced_hashes", "unique_dds", "original_fallbacks",
                                 "neural_cache_hits", "neural_inferences", "neural_fallbacks"), 8192)
-        limits["pack_bytes"] = 192 * 1024 * 1024
-        limits["observed_draw_references"] = limits["enhanced_draw_references"] = 2**63 - 1
+        limits["pack_bytes"] = limits["estimated_texture_payload_bytes"] = 192 * 1024 * 1024
+        for name in ("observed_draw_references", "enhanced_draw_references", "uncaptured_draw_references"):
+            limits[name] = 2**63 - 1
         return {key: counts[key] for key, limit in limits.items()
                 if key in counts and type(counts[key]) is int and 0 <= counts[key] <= limit}
     except (OSError, ValueError, KeyError, TypeError):
@@ -268,7 +269,8 @@ def bundle(directory, preset, vehicle, status):
                "render": render, "utilization": utilization,
                "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    lines = [f"MOD-013 · {preset} · process exit {status}"]
+    label = "MOD-014" if os.environ.get("BTGA_BENCHMARK_LABEL") == "MOD-014" else "MOD-013"
+    lines = [f"{label} · {preset} · process exit {status}"]
     if bounds:
         mode = render["presented_textures"][0]
         source, output = ("×".join(map(str, mode[key])) for key in ("source", "output"))
@@ -313,7 +315,7 @@ def bundle(directory, preset, vehicle, status):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("preset", choices=("modern", "remastered", "enhanced", "performance", "original"))
+    parser.add_argument("preset", choices=("modern", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
     parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original"))
     parser.add_argument("launch", nargs=argparse.REMAINDER)
     args = parser.parse_args()

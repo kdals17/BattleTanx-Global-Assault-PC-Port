@@ -7,22 +7,32 @@ import hashlib
 import html
 import io
 import json
+import os
 import re
 import struct
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
-    from PIL import Image, ImageFilter, ImageStat, __version__ as PIL_VERSION
+    from PIL import Image, ImageChops, ImageFilter, ImageStat, __version__ as PIL_VERSION
 except ImportError:
     raise SystemExit("Install Pillow in the build container (sudo apt install python3-pil).")
 
+from material_detail import RECIPES, add_detail, bleed_rgb, padded, preserve_cutout_coverage
+from texture_review import aggregate, format_stats
 from texture_reconstruction import VulkanReconstruction, reconstruct_luminance
 from modern_textures import HASH, HASH_VERSION, atomic_write, pack_rgba8_dds, preview_tile, read_tile
 
 RECIPE = 2
-PROFILES = {"original": (1, 256, 0), "balanced": (2, 256, 48), "remastered": (4, 512, 128), "enhanced": (8, 768, 192)}
+PROFILES = {
+    "original": (1, 256, 0), "balanced": (2, 256, 48),
+    "remastered": (4, 512, 128), "enhanced": (8, 768, 192),
+    "material-remastered": (4, 384, 128), "ultra": (6, 512, 192),
+}
+MATERIAL_PROFILES = {"material-remastered", "ultra"}
+USAGE_KINDS = ("opaque_world", "other_world", "screen", "alpha_test_world", "decal_world")
 MiB = 1024 * 1024
 MAX_SOURCES = 8192
 FILE = re.compile(r"([0-9a-f]{16})\.v5\.tile\.json")
@@ -95,15 +105,17 @@ def discover(roots, extracted):
     library, quantized_library = world_library(extracted)
     index_groups = {}
     records = 0
+    seen = set()
     for root in sorted({path.resolve() for path in roots}):
         for path in sorted(root.glob(f"*.v{HASH_VERSION}.tile.json")):
             m = FILE.fullmatch(path.name)
             if not m:
                 continue
             records += 1
-            if records > MAX_SOURCES:
-                raise ValueError(f"Capture limit of {MAX_SOURCES} records exceeded")
             key = m[1]
+            seen.add(key)
+            if len(seen) > MAX_SOURCES:
+                raise ValueError(f"Capture limit of {MAX_SOURCES} unique hashes exceeded")
             try:
                 width, height, metadata, raw = read_tile(root, key)
                 pixels = preview_tile(width, height, metadata, raw)
@@ -120,6 +132,8 @@ def discover(roots, extracted):
                 prior = discovered[key]
                 prior.origins += 1
                 prior.conflict |= prior.digest != signature
+                metadata_signature = (metadata["tile"]["fmt"], metadata["tile"]["siz"], metadata["tlut"])
+                prior.conflict |= metadata_signature != tuple(prior.metadata[k] for k in ("fmt", "siz", "tlut"))
                 prior.sampler = tuple(a and b for a, b in zip(prior.sampler, sampler))
                 prior.mirror = tuple(a and b for a, b in zip(prior.mirror, mirror))
                 continue
@@ -150,14 +164,14 @@ def discover(roots, extracted):
 
 def usage_counts(paths):
     result = {}
-    for path in paths:
+    for path in sorted({path.resolve() for path in paths}):
         data = json.loads(path.read_text())
-        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("textures"), dict):
+        if not isinstance(data, dict) or data.get("version") not in (1, 2) or not isinstance(data.get("textures"), dict):
             raise ValueError("Invalid private texture usage format")
         for key, counts in data["textures"].items():
             if not HASH.fullmatch(key) or not isinstance(counts, dict):
                 raise ValueError("Invalid hash or counts in private texture usage")
-            for kind in ("opaque_world", "other_world", "screen"):
+            for kind in USAGE_KINDS:
                 value = counts.get(kind, 0)
                 if type(value) is not int or value < 0:
                     raise ValueError("Invalid private draw-reference count")
@@ -166,6 +180,8 @@ def usage_counts(paths):
 
 
 def classify(tile, quality="remastered"):
+    if quality in MATERIAL_PROFILES:
+        return classify_material(tile, quality)
     image = tile.image
     alpha = image.getchannel("A").histogram()
     if tile.conflict:
@@ -183,14 +199,15 @@ def classify(tile, quality="remastered"):
         return "ui-strip-or-unknown", "skip", "small or strip-shaped"
     rgb = image.convert("RGB")
     palette = rgb.getcolors(16)
+    other_world = sum(tile.usage[k] for k in ("other_world", "alpha_test_world", "decal_world"))
     if palette is not None or max(ImageStat.Stat(rgb).stddev) < 2:
-        if tile.provenance and tile.usage["opaque_world"] >= 8 and not tile.usage["other_world"]:
+        if tile.provenance and tile.usage["opaque_world"] >= 8 and not other_world:
             return "sign-or-flat-world", "conservative", "proven static world match and opaque campaign use"
         return "sign-decal-or-flat", "skip", "limited palette or flat colors"
     # IA/I/TLUT can hide cycling coverage, palettes and fonts. Expanded
     # routes require direct RGBA and one corroborating world-use signal.
     rgba = tile.metadata.get("fmt") == 0 and tile.metadata.get("tlut") == "None"
-    world_only = tile.usage["opaque_world"] >= 8 and not tile.usage["other_world"]
+    world_only = tile.usage["opaque_world"] >= 8 and not other_world
     one_axis = any(tile.sampler) and rgba and min(image.size) >= 16 and max(image.size) <= 128
     if tile.provenance:
         evidence = ("unique RGBA5551 extracted world match" if tile.metadata.get("match") == "rgba5551"
@@ -213,26 +230,136 @@ def classify(tile, quality="remastered"):
     return category, route, evidence
 
 
-def padded(image, periodic, pad, mirror=(False, False)):
-    """Extend each axis according to its native sampler before resampling."""
-    width, height = image.size
-    result = Image.new("RGBA", (width + 2 * pad, height + 2 * pad))
-    result.paste(image, (pad, pad))
-    for left in (True, False):
-        span = pad if periodic[0] or mirror[0] else 1
-        start = 0 if left != periodic[0] else width - span
-        strip = image.crop((start, 0, start + span, height))
-        if mirror[0]:
-            strip = strip.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        result.paste(strip.resize((pad, height)), (0 if left else pad + width, pad))
-    for top in (True, False):
-        span = pad if periodic[1] or mirror[1] else 1
-        start = 0 if top != periodic[1] else height - span
-        strip = result.crop((0, pad + start, result.width, pad + start + span))
-        if mirror[1]:
-            strip = strip.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-        result.paste(strip.resize((result.width, pad)), (0, 0 if top else pad + height))
-    return result
+def classify_material(tile, quality):
+    """Choose a treatment from pixel alpha and corroborated draw context."""
+    image = tile.image
+    alpha = image.getchannel("A").histogram()
+    pixels = image.width * image.height
+    opaque = alpha[255] == pixels
+    binary = not sum(alpha[1:255])
+    if tile.conflict:
+        return "hash-conflict", "skip", "same hash has conflicting decoded source or format"
+    if tile.animated:
+        return "possible-animation", "skip", "multi-frame extraction match or shared indices with palette changes"
+    if alpha[0] == pixels:
+        return "transparent", "skip", "fully transparent"
+    if min(image.size) < 8 or max(image.size) > 4 * min(image.size):
+        return "ui-strip-or-unknown", "skip", "small or strip-shaped"
+    use = tile.usage
+    rgba = tile.metadata.get("fmt") == 0 and tile.metadata.get("tlut") == "None"
+    tiled = all(wrap or mirror for wrap, mirror in zip(tile.sampler, tile.mirror))
+    if use["screen"]:
+        # RT64 binds by hash across all contexts. Use only a gentle RGB upscale
+        # for strongly corroborated dual-use sources with very rare screen draws.
+        if (opaque and rgba and tiled and min(image.size) >= 16 and use["opaque_world"] >= 128
+                and use["screen"] * 200 <= use.total()
+                and use["opaque_world"] * 2 >= use.total()):
+            return "shared-world", "shared", "opaque tiled world evidence with rare screen references"
+        return "screen-or-shared", "skip", "screen usage requires strong opaque world and sampler evidence"
+    if not opaque:
+        if (binary and rgba and use["alpha_test_world"] >= 12
+                and use["alpha_test_world"] * 2 >= use.total()):
+            return "world-cutout", "cutout", "binary alpha and predominantly depth-writing alpha-tested draws"
+        if (rgba and tile.provenance and use["decal_world"] >= 12
+                and use["decal_world"] * 2 >= use.total()):
+            return "world-decal", "decal", "static extraction match and predominantly depth-tested decal draws"
+        return ("binary-alpha-uncertain" if binary else "continuous-alpha-uncertain",
+                "skip", "requires corroborated cutout or decal use, or local review")
+    rgb = image.convert("RGB")
+    solid = use["opaque_world"] >= 12 and use["opaque_world"] * 3 >= use.total()
+    palette = rgb.getcolors(16)
+    flat = max(ImageStat.Stat(rgb).stddev) < 2
+    stronger_trace = use["opaque_world"] >= 64 and use["opaque_world"] * 3 >= use.total() * 2
+    limited_world = rgba and solid and min(image.size) >= 16 and (
+        palette is None or len(palette) >= 5 or (len(palette) > 1 and stronger_trace))
+    if flat or (palette is not None and not limited_world):
+        if tile.provenance and use["opaque_world"] >= 8:
+            return "sign-or-flat-world", "conservative", "static world match with limited source detail"
+        return "sign-decal-or-flat", "skip", "limited palette or flat colors"
+    traced = use["opaque_world"] >= 8 and use["opaque_world"] * 4 >= use.total()
+    if tile.provenance:
+        reason = "static extracted world match"
+    elif rgba and (tiled or solid or (quality == "ultra" and traced and any(tile.sampler + tile.mirror))):
+        reason = "direct RGBA with corroborating world draws or tiled sampler"
+    else:
+        return "vehicle-prop-or-unknown", "skip", "needs static provenance or corroborating direct RGBA evidence"
+    return infer_material(tile), "material", reason
+
+
+def infer_material(tile):
+    """Select a conservative recipe from color and sampler cues."""
+    rgb = tile.image.convert("RGB")
+    mean = ImageStat.Stat(rgb).mean
+    r, g, b = mean
+    luma = sum(mean) / 3
+    spread = max(mean) - min(mean)
+    wrapped = all(a or b for a, b in zip(tile.sampler, tile.mirror))
+    if wrapped and g > r + 5 and g > b + 10:
+        return "grass"
+    if wrapped and spread < 25:
+        if luma >= 110:
+            return "concrete"
+        gray = rgb.convert("L")
+        if ImageStat.Stat(gray).stddev[0] >= 12:
+            x_edges = ImageStat.Stat(ImageChops.difference(gray, ImageChops.offset(gray, 1, 0))).mean[0]
+            y_edges = ImageStat.Stat(ImageChops.difference(gray, ImageChops.offset(gray, 0, 1))).mean[0]
+            if max(x_edges, y_edges) >= 2.5 * max(1, min(x_edges, y_edges)):
+                return "running-gear"
+        return "asphalt"
+    if wrapped:
+        return "industrial" if ImageStat.Stat(rgb.convert("L")).stddev[0] >= 28 else "painted-metal"
+    if tile.provenance:
+        return "concrete" if spread < 18 else "facade"
+    if tile.usage["opaque_world"] >= 32 and 8 < min(r, g) - b < 65 and abs(r - g) < 18:
+        return "vehicle"
+    return "neutral"
+
+
+def neural_eligible(tile, quality, method):
+    if quality in MATERIAL_PROFILES:
+        usage = tile.usage
+        if method == "cutout":
+            return quality == "ultra" and usage["alpha_test_world"] >= 12
+        return (method == "material" and (bool(tile.provenance)
+                or usage["opaque_world"] >= 12
+                or (quality == "ultra" and all(tile.sampler))))
+    return (quality == "enhanced" and method == "detail" and all(tile.sampler)
+            and tile.usage["opaque_world"] >= 8
+            and not any(tile.usage[k] for k in ("other_world", "alpha_test_world", "decal_world")))
+
+
+def material_enhance(tile, factor, method, quality, material=None, backend=None,
+                     detail_strength=1.0, neural_strength=1.0):
+    """Resample source colors and coverage separately before adding material detail."""
+    source = tile.image
+    pad = min(8, *source.size)
+    expanded = padded(source, tile.sampler, pad, tile.mirror)
+    size = (expanded.width * factor, expanded.height * factor)
+    # Conventional shared/UI candidates receive the gentlest reconstruction.
+    filter_kind = Image.Resampling.LANCZOS if method == "material" else Image.Resampling.BICUBIC
+    rgb_source = bleed_rgb(expanded)
+    high = rgb_source.resize(size, filter_kind)
+    if method in {"cutout", "mask"}:
+        alpha = expanded.getchannel("A").resize(size, Image.Resampling.NEAREST)
+    else:
+        alpha = expanded.getchannel("A").resize(size, Image.Resampling.BILINEAR)
+    if method == "soft-mask":
+        sharp = expanded.getchannel("A").resize(size, Image.Resampling.NEAREST)
+        alpha = Image.blend(sharp, alpha, 0.35)
+    high.putalpha(alpha)
+    if backend:
+        neural = backend.reconstruct(rgb_source)
+        if neural is None:
+            return None
+        strength, cap = (1.25, 18) if quality == "ultra" else (0.90, 12)
+        high = reconstruct_luminance(high, neural,
+                                     neural_strength=(strength * neural_strength, round(cap * neural_strength)))
+    border = pad * factor
+    high = high.crop((border, border, border + source.width * factor, border + source.height * factor))
+    if material and detail_strength:
+        strength = (1.55 if quality == "ultra" else 1.0) * detail_strength
+        high = add_detail(high, material, tile.sampler, tile.mirror, int(tile.digest[:16], 16), strength)
+    return high
 
 
 def enhance(tile, factor, method, quality="balanced", backend=None):
@@ -275,16 +402,22 @@ def mip_sizes(width, height):
         width, height = max(1, width // 2), max(1, height // 2)
 
 
-def encode_dds(image):
+def encode_dds(image, cutout=False):
     sizes = list(mip_sizes(*image.size))
     width, height = image.size
     levels = [image.tobytes()]
     level = image
+    coverage = sum(image.getchannel("A").histogram()[128:]) / (width * height) if cutout else 0
     for size in sizes[1:]:
         # Pillow RGBA box resizing filters premultiplied data, preserving soft
         # transparency and preventing transparent RGB from bleeding into edges.
         level = level.resize(size, Image.Resampling.BOX)
-        levels.append(level.tobytes())
+        if cutout and level.width * level.height >= 16:
+            adjusted = level.copy()
+            adjusted.putalpha(preserve_cutout_coverage(level.getchannel("A"), coverage))
+            levels.append(adjusted.tobytes())
+        else:
+            levels.append(level.tobytes())
     return pack_rgba8_dds(width, height, levels)
 
 
@@ -329,87 +462,135 @@ def validate_pack(output, database, dimensions=None):
     return len(ids), len(validated)
 
 
-def thumbnail(image):
+def thumbnail(image, limit=(128, 96)):
     preview = image.copy()
     if min(preview.size) < 64:
         multiplier = max(1, 70 // max(preview.size))
         preview = preview.resize((preview.width * multiplier, preview.height * multiplier),
                                  Image.Resampling.NEAREST)
-    preview.thumbnail((128, 96))
+    preview.thumbnail(limit)
     output = io.BytesIO()
     preview.save(output, "PNG")
     return base64.b64encode(output.getbuffer()).decode()
 
 
-def make_sheet(path, entries, tiles, output):
+def make_sheet(path, entries, tiles, output, manifest):
     parts = ["""<!doctype html><html lang="en"><meta charset="utf-8"><title>Private texture review</title>
 <style>body{background:#151d24;color:#e6eef3;font:15px system-ui;margin:24px}
-article{display:inline-block;vertical-align:top;background:#242f39;padding:12px;margin:4px;width:285px}
-img{height:84px;width:132px;object-fit:contain;image-rendering:auto;background:#111820}
+article{background:#242f39;padding:12px;margin:8px 0;max-width:920px}
+figure{display:inline-block;margin:8px 12px 4px 0;width:min(42vw,432px)}
+img{height:min(33vw,336px);width:100%;object-fit:contain;
+background:repeating-conic-gradient(#18222b 0% 25%,#293944 0% 50%) 0 0/24px 24px}
 code{overflow-wrap:anywhere}summary{cursor:pointer}</style>
-<h1>Private texture review</h1><p>Before and after use the same display size.</p>"""]
+<h1>Private texture review</h1><p>Before and after use the same display size. Transparent regions show the checkerboard.</p>"""]
+    parts.append(f'<pre>{html.escape(format_stats(manifest))}</pre>')
     for transformed in (True, False):
         title = "Enhanced textures" if transformed else "Original fallbacks and review"
         parts.append(f'<details {"open" if transformed else ""}><summary>{title}</summary>')
         for key, entry in entries.items():
             if (entry["status"] == "enhanced") != transformed:
                 continue
-            left = thumbnail(tiles[key].image) if key in tiles else ""
+            left = thumbnail(tiles[key].image, (384, 320) if transformed else (128, 96)) if key in tiles else ""
             right = ""
             if transformed:
                 data = (output / entry["file"]).read_bytes()
                 size = tuple(entry["output_size"])
                 after = Image.frombytes("RGBA", size, data[148:148 + size[0] * size[1] * 4])
-                right = thumbnail(after)
-            previews = "".join(f'<img alt="{label}" loading="lazy" src="data:image/png;base64,{src}">'
+                right = thumbnail(after, (384, 320))
+            previews = "".join(f'<figure><img alt="{label}" loading="lazy" src="data:image/png;base64,{src}"><figcaption>{label}</figcaption></figure>'
                               for label, src in (("Before", left), ("After", right)) if src)
+            detail = entry.get("recipe_description", "")
+            method = entry.get("processing", "original fallback")
             parts.append(f'<article><code>{key}</code> · {html.escape(entry["category"])}<br>{previews}'
-                         f'<br>{entry.get("draw_references", 0)} observed draws · {html.escape(entry["reason"])}</article>')
+                         f'<br>{entry.get("draw_references", 0)} observed draws · {html.escape(entry["reason"])}'
+                         f'<br>{html.escape(method)} · {html.escape(detail)}</article>')
         parts.append("</details>")
     parts.append("</html>")
     atomic_write(path, "\n".join(parts).encode())
 
 
 def generate(roots, extracted, output, quality, overrides=None, sheet=True, report_dir=None,
-             usage_paths=(), neural_directory=None):
+             usage_paths=(), neural_directory=None, detail_strength=1.0, neural_strength=1.0):
+    if not (0 <= detail_strength <= 1.5 and 0 <= neural_strength <= 1.5):
+        raise ValueError("Detail and neural strength must be between 0 and 1.5")
+    output.mkdir(parents=True, exist_ok=True)
+    with (output / ".prepare.lock").open("a") as lock:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return generate_locked(roots, extracted, output, quality, overrides, sheet, report_dir,
+                               usage_paths, neural_directory, detail_strength, neural_strength)
+
+
+def generate_locked(roots, extracted, output, quality, overrides, sheet, report_dir, usage_paths,
+                    neural_directory, detail_strength, neural_strength):
+    started = time.monotonic()
+    material_pipeline = quality in MATERIAL_PROFILES
     maximum, max_size, budget = PROFILES[quality]
     tiles, unsupported, records = discover(roots, extracted)
     if records == 0:
         raise ValueError("No v5 capture records found. Enter the game and capture textures with F8.")
-    for key, counts in usage_counts(usage_paths).items():
+    usage = usage_counts(usage_paths)
+    for key, counts in usage.items():
         if key in tiles:
             tiles[key].usage = counts
     backend = VulkanReconstruction(neural_directory) if neural_directory else None
     overrides = overrides or {}
     valid_methods = {"skip", "conservative", "detail", "alpha", "mask", "soft-mask"}
+    if material_pipeline:
+        valid_methods |= {f"material:{recipe}" for recipe in RECIPES}
     for key, method in overrides.items():
-        if key not in tiles or method not in valid_methods:
-            raise ValueError(f"Override expects a decoded hash and one of {', '.join(sorted(valid_methods))}")
-    output.mkdir(parents=True, exist_ok=True)
+        if not HASH.fullmatch(key) or not isinstance(method, str) or method not in valid_methods:
+            raise ValueError(f"Override expects a v5 hash and one of {', '.join(sorted(valid_methods))}")
     report_dir = report_dir or output
     report_dir.mkdir(parents=True, exist_ok=True)
     selected, entries, unique, dimensions = [], {}, set(), {}
     cache_hits = new_files = pack_bytes = 0
     checksums = {}
     reconstruction_counts = Counter()
+    processing = Counter()
+    neural_seconds = 0.0
+    # Active bindings must remain readable while this pack is rebuilt.
+    active_path = output / "rt64.json"
+    try:
+        active_files = {item["path"] for item in json.loads(active_path.read_text())["textures"]}
+    except (FileNotFoundError, ValueError, TypeError, KeyError):
+        active_files = set()
     disk_bytes = sum(p.stat().st_size for p in output.glob("*.dds")
                      if re.fullmatch(r"[a-f0-9]{64}\.dds", p.name))
+    stale_cache = sorted(
+        (p for p in output.glob("*.dds") if re.fullmatch(r"[a-f0-9]{64}\.dds", p.name)
+         and p.name not in active_files), key=lambda p: p.stat().st_mtime, reverse=True)
     ranked_tiles = sorted(tiles.values(), key=lambda tile: (
-        -tile.usage["opaque_world"], -tile.usage.total(), not bool(tile.provenance), tile.key))
+        -sum(tile.usage[k] for k in ("opaque_world", "alpha_test_world", "decal_world")),
+        -tile.usage.total(), not bool(tile.provenance), tile.key))
     for tile in ranked_tiles:
         key = tile.key
         category, method, reason = classify(tile, quality)
+        material = category if method == "material" else None
         alpha = tile.image.getchannel("A").histogram()
         opaque = alpha[255] == tile.image.width * tile.image.height
-        if key in overrides and not tile.conflict:
+        if key in overrides and not tile.conflict and not (material_pipeline and tile.animated):
             method, reason = overrides[key], "manual override"
+            material = None
+            if method.startswith("material:"):
+                material = method.split(":", 1)[1]
+                category, method = material, "material"
         if quality == "original":
             method, reason = "skip", "original profile"
-        if not opaque and method in {"detail", "conservative"}:
+        if alpha[0] == tile.image.width * tile.image.height:
+            method, reason = "skip", "fully transparent"
+        if material_pipeline and method == "material" and tile.usage["screen"]:
+            method, reason = "skip", "material recipe would also modify screen draws"
+        if not opaque and method in {"detail", "conservative", "material"}:
             method, reason = "skip", "alpha textures need an explicit alpha or mask override"
         if method in {"mask", "soft-mask"} and sum(alpha[1:255]):
             method, reason = "skip", "binary-mask override requires binary alpha"
-        factor = min(maximum if method == "detail" else min(2, maximum), max_size // max(tile.image.size))
+        factor_limit = maximum if method in {"detail", "material", "cutout"} else min(2, maximum)
+        factor = min(factor_limit, max_size // max(tile.image.size))
         entry = {"status": "skipped", "category": category, "reason": reason,
                  "original_size": tile.image.size, "sampler_wrap": tile.sampler, "sampler_mirror": tile.mirror,
                  "alpha": "opaque" if opaque else ("binary" if not sum(alpha[1:255]) else "smooth"),
@@ -428,16 +609,19 @@ def generate(roots, extracted, output, quality, overrides=None, sheet=True, repo
             continue
         size = tuple(extent * factor for extent in tile.image.size)
         cost = 148 + sum(w*h*4 for w, h in mip_sizes(*size))
-        use_neural = (backend and not backend.error and quality == "enhanced" and opaque
-                      and method == "detail" and key not in overrides and all(tile.sampler)
-                      and tile.usage["opaque_world"] >= 8 and not tile.usage["other_world"])
+        use_neural = (backend and not backend.error and neural_strength
+                      and (key not in overrides or material_pipeline)
+                      and neural_eligible(tile, quality, method))
         name = None
         for reconstructor in ([backend, None] if use_neural else [None]):
             mode = reconstructor.identity if reconstructor else "local"
             recipe = (RECIPE, PIL_VERSION, tile.digest, tile.sampler, tile.mirror, factor, method, quality, mode)
+            if material_pipeline:
+                recipe += (1, material, detail_strength if material else 0, neural_strength if reconstructor else 0)
             candidate = hashlib.sha256(json.dumps(recipe).encode()).hexdigest() + ".dds"
             file = output / candidate
             duplicate = candidate in unique
+            cached = False
             if duplicate:
                 name = candidate
                 break
@@ -454,17 +638,31 @@ def generate(roots, extracted, output, quality, overrides=None, sheet=True, repo
                 if file.with_suffix(".sha256").read_text().strip() != checksum:
                     raise ValueError("cache checksum differs")
                 cache_hits += 1
+                cached = True
                 if reconstructor:
                     reconstruction_counts["neural_cache_hits"] += 1
             except (OSError, ValueError):
+                while disk_bytes - current_bytes + cost > 3 * budget * MiB and stale_cache:
+                    stale = stale_cache.pop()
+                    if stale.name not in unique and stale != file and stale.exists():
+                        disk_bytes -= stale.stat().st_size
+                        stale.unlink()
+                        stale.with_suffix(".sha256").unlink(missing_ok=True)
                 if disk_bytes - current_bytes + cost > 3 * budget * MiB:
                     entry["reason"] = "persistent cache budget exhausted"
                     break
-                image = enhance(tile, factor, method, quality, reconstructor)
+                begin = time.monotonic()
+                if material_pipeline:
+                    image = material_enhance(tile, factor, method, quality, material, reconstructor,
+                                             detail_strength, neural_strength)
+                else:
+                    image = enhance(tile, factor, method, quality, reconstructor)
+                if reconstructor:
+                    neural_seconds += time.monotonic() - begin
                 if image is None:
                     reconstruction_counts["neural_fallbacks"] += 1
                     continue
-                dds = encode_dds(image)
+                dds = encode_dds(image, cutout=material_pipeline and method in {"cutout", "mask"})
                 validate_dds(dds, size)
                 atomic_write(file, dds)
                 checksum = hashlib.sha256(dds).hexdigest()
@@ -482,10 +680,22 @@ def generate(roots, extracted, output, quality, overrides=None, sheet=True, repo
             continue
         dimensions[key] = size
         selected.append({"path": name, "hashes": {"rt64": key}})
+        if material and detail_strength:
+            treatment = "hybrid" if reconstructor else "procedural"
+        elif reconstructor:
+            treatment = "neural"
+        else:
+            treatment = "conventional"
+        processing[treatment] += 1
         entry.update(status="enhanced", method=method, output_size=size, file=name,
-                     dds_sha256=checksums[name], deduplicated=duplicate, reconstruction=mode)
+                     dds_sha256=checksums[name], deduplicated=duplicate, reconstruction=mode,
+                     processing=treatment, cache="deduplicated" if duplicate else "reused" if cached else "generated",
+                     recipe_description=RECIPES[material].description if material else "",
+                     detail_strength=detail_strength if material else 0,
+                     neural_strength=neural_strength if reconstructor else 0)
     for key, reason in sorted(unsupported.items()):
-        entries[key] = {"status": "unsupported", "category": "unsupported", "reason": reason}
+        entries[key] = {"status": "unsupported", "category": "unsupported", "reason": reason,
+                        "draw_references": usage.get(key, Counter()).total()}
     database = {"configuration": {"configurationVersion": 3, "hashVersion": HASH_VERSION, "autoPath": "rt64",
                                   "defaultOperation": "preload", "defaultShift": "half"},
                 "textures": selected}
@@ -495,21 +705,33 @@ def generate(roots, extracted, output, quality, overrides=None, sheet=True, repo
               "unsupported": len(unsupported), "possible_animation": sum(t.animated for t in tiles.values()),
               "deduplicated_replacements": len(selected) - len(unique), "pack_bytes": pack_bytes,
               "reused": cache_hits, "generated": new_files,
-              "observed_draw_references": sum(t.usage.total() for t in tiles.values()),
+              "observed_draw_references": sum(e["draw_references"] for e in entries.values()),
+              "uncaptured_observed_hashes": len(usage.keys() - entries.keys()),
+              "uncaptured_draw_references": sum(usage[k].total() for k in usage.keys() - entries.keys()),
+              "estimated_texture_payload_bytes": pack_bytes - 148 * len(unique),
               "enhanced_draw_references": sum(e.get("draw_references", 0) for e in entries.values()
                                               if e["status"] == "enhanced"),
+              **dict.fromkeys(("neural_inferences", "neural_cache_hits", "neural_fallbacks"), 0),
               **reconstruction_counts}
     if backend and backend.error:
         print(f"Warning: {backend.error}")
-    if sheet:
-        make_sheet(report_dir / "review.html", entries, tiles, output)
     database_bytes = (json.dumps(database, indent=2) + "\n").encode()
+    processing["original_fallback"] = counts["original_fallbacks"]
     manifest = {"format": "private RT64 transformation manifest 1", "profile": quality, "recipe_version": RECIPE,
+                "processing": {name: processing[name] for name in
+                               ("conventional", "procedural", "neural", "hybrid", "original_fallback")},
+                "timings": {"generation_seconds": round(time.monotonic() - started, 3),
+                            "neural_path_seconds": round(neural_seconds, 3),
+                            "inference_seconds": round(getattr(backend, "inference_seconds", 0.0), 3)},
                 "database_sha256": hashlib.sha256(database_bytes).hexdigest(),
                 "counts": counts, "categories": dict(Counter(v["category"] for v in entries.values())),
                 "fallback_reasons": dict(Counter(e["reason"] for e in entries.values() if e["status"] != "enhanced")),
                 "warnings": [backend.error] if backend and backend.error else [],
                 "textures": entries}
+    if sheet:
+        make_sheet(report_dir / "review.html", entries, tiles, output, manifest)
+        manifest["timings"]["generation_seconds"] = round(time.monotonic() - started, 3)
+    atomic_write(report_dir / "aggregate.json", (json.dumps(aggregate(manifest), indent=2) + "\n").encode())
     atomic_write(report_dir / "transformations.json", (json.dumps(manifest, indent=2) + "\n").encode())
     atomic_write(output / "rt64.json", database_bytes)
     return counts
@@ -525,6 +747,8 @@ def main():
     build.add_argument("--extracted", type=Path)
     build.add_argument("--usage", action="append", type=Path, default=[])
     build.add_argument("--neural-directory", type=Path)
+    build.add_argument("--detail-strength", type=float, default=1.0)
+    build.add_argument("--neural-strength", type=float, default=1.0)
     build.add_argument("--overrides", type=Path)
     build.add_argument("--report-dir", type=Path)
     build.add_argument("--no-sheet", action="store_true")
@@ -537,7 +761,8 @@ def main():
             if overrides is not None and not isinstance(overrides, dict):
                 raise ValueError("Overrides must be an object keyed by RT64 hash")
             counts = generate(args.captures, args.extracted, args.output, args.profile,
-                              overrides, not args.no_sheet, args.report_dir, args.usage, args.neural_directory)
+                              overrides, not args.no_sheet, args.report_dir, args.usage, args.neural_directory,
+                              args.detail_strength, args.neural_strength)
             print(f"{args.profile.capitalize()} pack · {counts['source_hashes']} hashes · "
                   f"{counts['enhanced_hashes']} enhanced · {counts['original_fallbacks']} original · "
                   f"{counts['reused']} cached DDS files")

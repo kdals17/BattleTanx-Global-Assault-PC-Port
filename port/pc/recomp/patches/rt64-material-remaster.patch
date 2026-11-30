@@ -1,0 +1,23 @@
+--- a/src/hle/rt64_state.cpp
++++ b/src/hle/rt64_state.cpp
+@@ -741,6 +741,12 @@
+                             (mode.zMode() == ZMODE_OPA) && (mode.alphaCompare() == 0) &&
+                             !mode.cvgXAlpha() && !interop::Blender::usesAlphaBlend(mode);
++                        const bool campaignDepth = campaignWorldPresentation && mode.zCmp() &&
++                            mode.cycleType() < G_CYC_COPY && !mode.zSource();
++                        const bool cutout = campaignDepth && mode.zUpd() && mode.zMode() == ZMODE_OPA &&
++                            mode.alphaCompare() == 1 && !interop::Blender::usesAlphaBlend(mode);
++                        const bool decal = campaignDepth && mode.zMode() == ZMODE_DEC;
+                         const auto kind = !perspective ? TextureUse::Screen :
+-                            (opaque ? TextureUse::OpaqueWorld : TextureUse::OtherWorld);
++                            (opaque ? TextureUse::OpaqueWorld : (cutout ? TextureUse::AlphaTestWorld :
++                             (decal ? TextureUse::DecalWorld : TextureUse::OtherWorld)));
+                         for (uint32_t i = gameCall.callDesc.tileIndex; i < rdpTileLimit; i++) {
+                             const auto &tile = workload.drawData.callTiles[i];
+--- a/src/hle/rt64_state.h
++++ b/src/hle/rt64_state.h
+@@ -128,3 +128,3 @@
+-        enum class TextureUse { OpaqueWorld, OtherWorld, Screen };
++        enum class TextureUse { OpaqueWorld, OtherWorld, Screen, AlphaTestWorld, DecalWorld };
+         bool campaignWorldPresentation = false;
+         std::function<void(uint64_t, TextureUse)> textureUseCallback;

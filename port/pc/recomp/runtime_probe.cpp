@@ -964,7 +964,7 @@ int runtime_main(int argc, char** argv) {
     if (preset_name && *preset_name) {
         const auto preset = btga::presentation_preset(preset_name);
         if (!preset) {
-            std::cerr << "Unknown presentation preset. Use original, remastered, enhanced or performance.\n";
+            std::cerr << "Unknown presentation preset. Use original, remastered, enhanced, material-remastered, ultra or performance.\n";
             return 2;
         }
         settings_path = config_path / (*preset == btga::PresentationPreset::Performance

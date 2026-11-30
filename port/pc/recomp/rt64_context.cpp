@@ -473,8 +473,10 @@ public:
                 std::error_code error;
                 const std::filesystem::path path{dump};
                 std::filesystem::create_directories(path, error);
-                if (!error) texture_capture_path_ = path;
-                else std::cerr << "BTGA_VIDEO private texture capture directory could not be created\n";
+                if (!error) {
+                    texture_capture_path_ = path;
+                    if (environment_flag_enabled("BTGA_CAPTURE_ON_START")) toggle_private_texture_capture();
+                } else std::cerr << "BTGA_VIDEO private texture capture directory could not be created\n";
             }
             if (const char* usage = std::getenv("BTGA_TEXTURE_USAGE_PATH"); usage && *usage) {
                 texture_usage_path_ = std::filesystem::path{usage};
@@ -614,14 +616,15 @@ public:
             std::filesystem::create_directories(texture_usage_path_.parent_path(), error);
         }
         std::ofstream output(temporary, std::ios::trunc);
-        output << "{\"version\":1,\"textures\":{";
+        output << "{\"version\":2,\"textures\":{";
         bool first = true;
         for (const auto& [hash, counts] : texture_usage_) {
             if (!first) output << ',';
             first = false;
             output << "\n\"" << std::hex << std::setw(16) << std::setfill('0') << hash << std::dec
                    << "\":{\"opaque_world\":" << counts[0] << ",\"other_world\":" << counts[1]
-                   << ",\"screen\":" << counts[2] << '}';
+                   << ",\"screen\":" << counts[2] << ",\"alpha_test_world\":" << counts[3]
+                   << ",\"decal_world\":" << counts[4] << '}';
         }
         output << "\n}}\n";
         output.close();
@@ -2514,7 +2517,7 @@ private:
     bool trace_dirty_ = false;
     std::filesystem::path texture_capture_path_;
     std::filesystem::path texture_usage_path_;
-    std::unordered_map<std::uint64_t, std::array<std::uint64_t, 3>> texture_usage_;
+    std::unordered_map<std::uint64_t, std::array<std::uint64_t, 5>> texture_usage_;
     std::chrono::steady_clock::time_point texture_usage_checkpoint_;
     bool texture_usage_dirty_ = false;
     std::atomic_bool texture_capture_toggle_{false};

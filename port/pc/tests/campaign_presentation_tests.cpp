@@ -101,6 +101,14 @@ int main() {
     settings.apply_presentation_preset(*btga::presentation_preset("enhanced"));
     require(settings.tonality > default_tone && settings.world_atmosphere > default_atmosphere &&
             settings.world_surface_shading > default_shading, "enhanced settings are not visible");
+    settings.apply_presentation_preset(*btga::presentation_preset("material-remastered"));
+    require(settings.render_scale == 6.0F && settings.frame_limit == 60 && settings.antialiasing == 2 &&
+            settings.world_surface_shading > default_shading &&
+            !settings.mod_independent_turret, "material remaster changed original gameplay defaults");
+    const float material_surface = settings.world_surface_shading;
+    settings.apply_presentation_preset(*btga::presentation_preset("ultra"));
+    require(settings.render_scale == 6.0F && settings.frame_limit == 60 &&
+            settings.world_surface_shading > material_surface, "ultra needs distinct effects at the same presentation target");
     settings.render_scale = 9.0F;
     settings.validate();
     require(settings.render_scale == 9.0F, "4K internal target rejected");

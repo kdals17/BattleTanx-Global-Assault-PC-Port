@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from PIL import Image, ImageChops, ImageFilter
 
@@ -21,6 +22,7 @@ class VulkanReconstruction:
     def __init__(self, directory):
         self.directory = directory.resolve()
         self.error = ""
+        self.inference_seconds = 0.0
         for relative, expected in PINNED.items():
             try:
                 with (self.directory / relative).open("rb") as file:
@@ -39,11 +41,15 @@ class VulkanReconstruction:
             with tempfile.TemporaryDirectory(prefix="texture-reconstruction-") as temporary:
                 input_path, output = (Path(temporary) / name for name in ("input.png", "output.png"))
                 source.convert("RGB").save(input_path)
-                subprocess.run(
-                    [str(self.directory / "realesrgan-ncnn-vulkan"), "-i", str(input_path),
-                     "-o", str(output), "-m", str(self.directory / "models"), "-n", MODEL,
-                     "-s", "4", "-t", "64", "-j", "1:1:1"],
-                    check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                begin = time.monotonic()
+                try:
+                    subprocess.run(
+                        [str(self.directory / "realesrgan-ncnn-vulkan"), "-i", str(input_path),
+                         "-o", str(output), "-m", str(self.directory / "models"), "-n", MODEL,
+                         "-s", "4", "-t", "64", "-j", "1:1:1"],
+                        check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                finally:
+                    self.inference_seconds += time.monotonic() - begin
                 with Image.open(output) as result:
                     if result.size != (source.width * 4, source.height * 4):
                         raise ValueError("Unexpected neural output size")
@@ -53,7 +59,7 @@ class VulkanReconstruction:
             return None
 
 
-def reconstruct_luminance(base, neural=None, strong=False):
+def reconstruct_luminance(base, neural=None, strong=False, neural_strength=None):
     """Keep the base hue and low-frequency structure, bounding any added detail."""
     rgb = base.convert("RGB")
     luma = rgb.convert("L")
@@ -62,7 +68,7 @@ def reconstruct_luminance(base, neural=None, strong=False):
         strength, cap = (0.65, 8) if strong else (0.45, 5)
     else:
         signal = neural.resize(base.size, Image.Resampling.LANCZOS).convert("L")
-        strength, cap = 0.55, 8
+        strength, cap = neural_strength or (0.55, 8)
     # A high-frequency residual changes all RGB channels by the same amount.
     # Soften the residual at strong source edges to avoid signs/geometry halos.
     residual = ImageChops.subtract(signal, signal.filter(ImageFilter.GaussianBlur(1.25)), offset=128)

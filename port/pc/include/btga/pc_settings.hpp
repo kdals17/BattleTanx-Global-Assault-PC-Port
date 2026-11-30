@@ -24,7 +24,7 @@ enum class AspectRatioMode {
 };
 
 enum class PresentationFilter { Nearest, Linear, Pixel };
-enum class PresentationPreset { Original, Modern, Remastered, Enhanced, Performance };
+enum class PresentationPreset { Original, Modern, Remastered, Enhanced, Performance, MaterialRemastered, Ultra };
 
 std::optional<PresentationPreset> presentation_preset(std::string_view name);
 

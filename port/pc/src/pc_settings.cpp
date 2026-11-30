@@ -238,6 +238,8 @@ std::optional<PresentationPreset> presentation_preset(std::string_view name) {
     if (name == "modern") return PresentationPreset::Modern;
     if (name == "remastered") return PresentationPreset::Remastered;
     if (name == "enhanced") return PresentationPreset::Enhanced;
+    if (name == "material-remastered") return PresentationPreset::MaterialRemastered;
+    if (name == "ultra") return PresentationPreset::Ultra;
     if (name == "performance") return PresentationPreset::Performance;
     return std::nullopt;
 }
@@ -255,6 +257,8 @@ void PcSettings::apply_presentation_preset(PresentationPreset preset) {
     const bool performance = preset == PresentationPreset::Performance;
     const bool legacy_modern = preset == PresentationPreset::Modern;
     const bool enhanced = preset == PresentationPreset::Enhanced;
+    const bool material = preset == PresentationPreset::MaterialRemastered;
+    const bool ultra = preset == PresentationPreset::Ultra;
     window_mode = original ? WindowMode::Windowed : WindowMode::Borderless;
     window_width = original ? 960 : 2560;
     window_height = original ? 720 : 1440;
@@ -270,6 +274,12 @@ void PcSettings::apply_presentation_preset(PresentationPreset preset) {
     tonality = original || legacy_modern ? 0.0F : (enhanced ? 0.65F : 0.4F);
     world_atmosphere = (original || legacy_modern || performance) ? 0.0F : (enhanced ? 0.8F : 0.55F);
     world_surface_shading = (original || legacy_modern || performance) ? 0.0F : (enhanced ? 0.75F : 0.55F);
+    if (material || ultra) {
+        // Keep near colors restrained and move the extra separation into the campaign pass.
+        tonality = ultra ? 0.58F : 0.45F;
+        world_atmosphere = ultra ? 0.85F : 0.68F;
+        world_surface_shading = ultra ? 0.95F : 0.8F;
+    }
     wide_world_visibility = !original && !legacy_modern;
     texture_packs_enabled = !original;
     mod_extended_visibility = false;

@@ -232,6 +232,16 @@ if(BTGA_BUILD_RECOMP)
             if(WIN32)
                 target_link_libraries(btga_rt64_renderer PRIVATE shell32)
             endif()
+            if(UNIX AND NOT APPLE)
+                # Opt-in ROM-free swatch preview using the pinned texture cache and RDP.
+                add_executable(btga_rt64_material_preview EXCLUDE_FROM_ALL tests/rt64_material_preview.cpp)
+                target_include_directories(btga_rt64_material_preview PRIVATE
+                    "${BTGA_RT64_ROOT}/src"
+                    "${BTGA_RT64_ROOT}/src/contrib"
+                    "${BTGA_RT64_ROOT}/src/contrib/hlslpp/include")
+                target_compile_definitions(btga_rt64_material_preview PRIVATE RT64_SDL_WINDOW_VULKAN HLSL_CPU)
+                target_link_libraries(btga_rt64_material_preview PRIVATE rt64 SDL2::SDL2)
+            endif()
             target_compile_definitions(btga_rt64_renderer PRIVATE
                 RT64_SDL_WINDOW_VULKAN HLSL_CPU NOMINMAX)
         endif()

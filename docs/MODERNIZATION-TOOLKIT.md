@@ -35,3 +35,14 @@ python3 tools/check_repository.py
 Run `bash tools/modernized_local.sh archive-remaster` from the published checkout. It copies only the tracked, approved paths to `~/Projects/BattleTanx-Modernized/browsertanx-reference/12-technical-research/MOD-013` by default. It preserves previous archives.
 
 The archive contains Scout-01 V1 and V2, Cinder, portable GLBs and previews, component meshes and definitions, independent asphalt, concrete, facade and painted steel masters, generators, conversion and texture code, selected renderer patches, this toolkit, the owner workflow and handoff. Independent assets and project code ship with the repository's GPL-3.0 terms. The patches target RT64 and carry the applicable upstream terms where used. Real-ESRGAN binaries and weights stay local to the optional install. Original commercial artwork, exact captures and the owner's processed packs stay private. Use the portable artwork with its provenance and license intact. BrowserTanx itself is maintained independently.
+
+
+## Material reconstruction and review
+
+The MOD-014 pipeline takes decoded RGBA and per-axis repeat, clamp or mirror metadata. The material module generates deterministic detail at several scales, preserves reference chroma and reduces the new contrast around existing edges. The same application path can take a verified local neural RGB signal. Cutouts use a separate base mask and coverage-aware mips. Soft alpha and RGB bleed handling also work without a renderer. How textures are identified and how draw evidence is collected still depends on each game's runtime.
+
+- Decode and identity mapping live in `tools/modern_textures.py` and the capture reader in `tools/remaster_textures.py`.
+- Policy, deduplication, DDS mip generation and validation live in `tools/remaster_textures.py`.
+- Reusable RGB edge extension, sampling and procedural detail live in `tools/material_detail.py`. The local inference adapter and bounded luminance residual live in `tools/texture_reconstruction.py`.
+- Verification starts with the independent materials in `tools/demo_material_remaster.py`, the pack and alpha tests in `tests/test_material_remaster.py`, and the private statistics in `tools/texture_review.py`.
+- Keep source images, derivatives and per-texture usage and identity data on the owner's machine. Use the generated aggregate and native benchmark bundle for cross-machine comparisons. [MOD-014 guide](MOD-014-MATERIAL-REMASTER.md)

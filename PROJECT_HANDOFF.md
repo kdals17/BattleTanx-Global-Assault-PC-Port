@@ -2,10 +2,11 @@
 
 ## Project state and published checkpoints
 
-The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/RSPRecomp output. N64ModernRuntime provides guest services, SDL2 handles input, audio and the window, and RT64 consumes display lists, applies replacement textures and presents through Vulkan on Linux. MOD-013 adds campaign raster shading and private texture usage tracking on top of MOD-012 widescreen world visibility. The usual launch uses original vehicle and environment geometry. Independent artwork remains available through explicit demonstration modes.
+The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/RSPRecomp output. N64ModernRuntime provides guest services, SDL2 handles input, audio and the window, and RT64 consumes display lists, applies replacement textures and presents through Vulkan on Linux. MOD-013 adds campaign raster shading and private texture usage tracking on top of MOD-012 widescreen world visibility. MOD-014 adds material recipes, alpha-sensitive reconstruction, broader optional neural detail, versioned profile packs and a local artwork review. The usual launch uses original vehicle and environment geometry. Independent artwork remains available through explicit demonstration modes.
 
 - Fork `kdals17/BattleTanx-Global-Assault-PC-Port`
-- Current development branch `feature/mod-013-advanced-visual-fidelity`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- Current development branch `feature/mod-014-material-remaster`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- MOD-013 visual checkpoint `2a44357206348f79b76ea233de65f1e398951f2d`
 - MOD-012 faithful remaster checkpoint `a7bf5ba8c9db59aa8a21ba6f90e5f302aa0f91a0`
 - MOD-011 base `1015a022d9360d287918fa6a84a35470a3f1373b`
 - Selected foundation `3c074c3bd9e20e81c32a37b588a70ecd2073e128`
@@ -22,6 +23,33 @@ The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/
 | MOD-011 | 1440p, RT64 interpolation, tone grading, Cinder demo, texture packs and diagnostics |
 | MOD-012 | Original render assets by default, bulk private texture reconstruction, scoped widescreen world collector and active-campaign benchmark |
 | MOD-013 | Private usage ranking, expanded reconstruction eligibility, optional verified local Vulkan inference, configurable geometry-derived contrast and distance haze, fixed-duration capture, and RT64 SDL event-filter lifetime fix |
+| MOD-014 | Procedural and hybrid materials, guarded cutouts and decals, rare shared-texture treatment, review and aggregate stats, versioned Remastered and Ultra packs |
+
+## MOD-014 owner workflow
+
+Use the existing Distrobox and local Real-ESRGAN install. The recommended playable preset is Remastered.
+
+```bash
+cd "$HOME/Projects/BattleTanx-Modernized/evaluation/ghostship"
+git fetch origin feature/mod-014-material-remaster
+git switch feature/mod-014-material-remaster 2>/dev/null ||
+  git switch --track origin/feature/mod-014-material-remaster
+export BTGA_REALESRGAN_ROOT="$HOME/.local/share/btga-realesrgan/20220424"
+distrobox enter battletanx-build -- bash -lc '
+  cd "$HOME/Projects/BattleTanx-Modernized/evaluation/ghostship" &&
+  bash tools/modernized_local.sh prepare-remaster remastered
+'
+bash tools/modernized_local.sh remaster-stats remastered
+bash tools/modernized_local.sh remaster-review remastered
+distrobox enter battletanx-build -- bash -lc '
+  cd "$HOME/Projects/BattleTanx-Modernized/evaluation/ghostship" &&
+  bash tools/modernized_local.sh play-remastered remastered
+'
+```
+
+Play mission one and press F9 once after gaining control. Keep playing through the automatic stop and share the printed `benchmark.zip` plus the optional preparation `aggregate.json`. F8 can collect new textures in later missions. Preparation merges new private sessions with earlier captures and only regenerates changed recipes. Review paths and summary files are printed by the helper. The visual comparison, profile matrix and physical acceptance criteria are in the [MOD-014 owner guide](docs/MOD-014-MATERIAL-REMASTER.md).
+
+The ROM-free native tests passed. The RT64 Vulkan preview sampled 10 of 10 Remastered bindings using real v5 hashes from the independent fixture and presented 120 visible frames in the hybrid run. The [enlarged comparison](docs/media/mod-014-comparison.webp) and [RT64 captures](docs/media/mod-014-rt64.webp) show the new material treatments. Owner corpus coverage, on-device quality and sustained 1440p pacing remain open.
 
 ## Actual owner experience from MOD-012
 
@@ -49,7 +77,7 @@ All paths below are relative to `~/Projects/BattleTanx-Modernized`.
 | Diagnostics and compact ZIPs | `diagnostics/MOD-013-*` |
 | Independent BrowserTanx reference archive | `browsertanx-reference/12-technical-research/MOD-013` |
 
-## Build, launch and benchmark
+## Archived MOD-013 build, launch and benchmark
 
 ```bash
 cd "$HOME/Projects/BattleTanx-Modernized/evaluation/ghostship"

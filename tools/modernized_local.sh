@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Owner-side helper. Run in the existing checkout on Bazzite or in battletanx-build.
 set -euo pipefail
+umask 077
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 project_root="${BTGA_PROJECT_ROOT:-$HOME/Projects/BattleTanx-Modernized}"
@@ -12,44 +13,76 @@ mapping_path="${BTGA_CONTROLLER_MAPPING_FILE:-$project_root/evaluation/wootbeer/
 blender_command=(flatpak run org.blender.Blender)
 alpha_private="$private_root/MOD-011"
 prior_private="$private_root/MOD-012"
-remaster_private="$private_root/MOD-013"
+advanced_private="$private_root/MOD-013"
+remaster_private="$private_root/MOD-014"
 
-pack_profile() {
-    if [[ "$1" == enhanced && -n "${BTGA_REALESRGAN_ROOT:-}" ]]; then
-        printf enhanced-ai
-    else
-        printf '%s' "$1"
+select_profile() {
+    case "$1" in
+        remastered|modern) preset=remastered; native_preset=material-remastered; quality=material-remastered ;;
+        ultra) preset=ultra; native_preset=ultra; quality=ultra ;;
+        conservative|enhanced) preset=conservative; native_preset=enhanced; quality=enhanced ;;
+        performance|balanced) preset=performance; native_preset=performance; quality=balanced ;;
+        original) preset=original; native_preset=original; quality=original ;;
+        *) printf 'Expected original, performance, conservative, remastered or ultra.\n' >&2; exit 2 ;;
+    esac
+    profile="$preset"
+    neural_directory="${BTGA_REALESRGAN_ROOT:-}"
+    if [[ -z "$neural_directory" && -x "$HOME/.local/share/btga-realesrgan/20220424/realesrgan-ncnn-vulkan" ]]; then
+        neural_directory="$HOME/.local/share/btga-realesrgan/20220424"
+    fi
+    if [[ "${BTGA_NEURAL:-1}" == 0 || "$preset" == original || "$preset" == performance ]]; then
+        neural_directory=""
+    fi
+    if [[ -n "$neural_directory" ]]; then profile="$profile-ai"; fi
+    output="$remaster_private/packs/$profile"
+    report="$remaster_private/reviews/$profile"
+}
+
+
+resolve_pack() {
+    if [[ "$preset" == original ]]; then return; fi
+    if [[ -n "${BTGA_TEXTURE_PACK:-}" ]]; then
+        output="$BTGA_TEXTURE_PACK"
+        local manifest="${BTGA_REMASTER_MANIFEST:-}"
+        report="${manifest%/transformations.json}"
+        profile=override
+    elif [[ ! -f "$output/rt64.json" && ( "$preset" == conservative || "$preset" == performance ) ]]; then
+        local old_profile="$quality"
+        if [[ "$profile" == conservative-ai ]]; then old_profile=enhanced-ai; fi
+        if [[ -f "$advanced_private/packs/$old_profile/rt64.json" ]]; then
+            output="$advanced_private/packs/$old_profile"
+            report="$advanced_private/reviews/$old_profile"
+            profile="MOD-013/$old_profile"
+        elif [[ -f "$prior_private/packs/$quality/rt64.json" ]]; then
+            output="$prior_private/packs/$quality"
+            report="$prior_private/reviews/$quality"
+            profile="MOD-012/$quality"
+        fi
     fi
 }
 
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-013-advanced-visual-fidelity ]]; then
-            printf 'Switch to feature/mod-013-advanced-visual-fidelity before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-014-material-remaster ]]; then
+            printf 'Switch to feature/mod-014-material-remaster before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-013-advanced-visual-fidelity
+        git fetch origin feature/mod-014-material-remaster
         git merge --ff-only FETCH_HEAD
         ;;
     play-remastered|play-modern)
-        preset="${2:-remastered}"
-        case "$preset" in
-            remastered|modern) preset=remastered; quality=remastered ;;
-            enhanced) quality=enhanced ;;
-            performance) quality=balanced ;;
-            original) quality=original ;;
-            *) printf 'Expected remastered, enhanced, performance or original.\n' >&2; exit 2 ;;
-        esac
+        select_profile "${2:-remastered}"
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
         mkdir -p "$diagnostics_root"
-        run="$(mktemp -d "$diagnostics_root/MOD-013-$preset.XXXXXX")"
+        run="$(mktemp -d "$diagnostics_root/MOD-014-$preset.XXXXXX")"
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
             BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
             BTGA_MODEL_CAPTURE_PATH
-        export BTGA_PRESENTATION_PRESET="$preset"
+        export BTGA_PRESENTATION_PRESET="$native_preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
+        export BTGA_BENCHMARK_LABEL=MOD-014
         export BTGA_PRIVATE_TEXTURE_DUMP="$remaster_private/texture-captures/${run##*/}"
         export BTGA_TEXTURE_USAGE_PATH="$remaster_private/texture-usage/${run##*/}.json"
         export BTGA_BENCHMARK_SECONDS="${BTGA_BENCHMARK_SECONDS:-60}"
@@ -62,20 +95,16 @@ case "${1:-}" in
         export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:+$MANGOHUD_CONFIG,}fps_limit=0,permit_upload=0"
         export BTGA_QUEUE_CAPTURE=0 BTGA_REPLACEMENT_DIAGNOSTICS=0
         export BTGA_TEXTURE_PACK_ONLY=1
+        resolve_pack
         if [[ "$quality" == original ]]; then
             unset BTGA_TEXTURE_PACK BTGA_REMASTER_MANIFEST
-        elif [[ -z "${BTGA_TEXTURE_PACK:-}" ]]; then
-            profile="$(pack_profile "$quality")"
-            if [[ -f "$remaster_private/packs/$profile/rt64.json" ]]; then
-                export BTGA_TEXTURE_PACK="$remaster_private/packs/$profile"
-                export BTGA_REMASTER_MANIFEST="$remaster_private/reviews/$profile/transformations.json"
-            elif [[ -f "$prior_private/packs/$quality/rt64.json" ]]; then
-                export BTGA_TEXTURE_PACK="$prior_private/packs/$quality"
-                export BTGA_REMASTER_MANIFEST="$prior_private/reviews/$quality/transformations.json"
-                printf 'Using the existing MOD-012 %s pack.\n' "$quality"
-            else
-                printf 'Using original textures. Prepare the %s pack with remaster-textures first.\n' "$quality"
-            fi
+        elif [[ "$profile" == override || -f "$output/rt64.json" ]]; then
+            export BTGA_TEXTURE_PACK="$output"
+            if [[ -n "$report" ]]; then export BTGA_REMASTER_MANIFEST="$report/transformations.json"; fi
+            printf 'Texture pack %s (%s).\n' "$profile" "$output"
+        else
+            unset BTGA_REMASTER_MANIFEST
+            printf 'Using original textures. Run remaster-textures %s to build the %s pack.\n' "$preset" "$profile"
         fi
         printf 'Choose Campaign and start mission one. Press F9 once to arm the benchmark.\n'
         if [[ "$BTGA_BENCHMARK_SECONDS" == 0 ]]; then
@@ -83,7 +112,7 @@ case "${1:-}" in
         else
             printf 'Fixed duration is %s seconds. Keep playing until the terminal reports automatic completion.\n' "$BTGA_BENCHMARK_SECONDS"
         fi
-        printf 'F8 toggles optional private texture capture. Session folder: %s\n' "$run"
+        printf 'F8 toggles private texture capture. Session folder: %s\n' "$run"
         exec python3 tools/modern_benchmark.py "$run" "$preset" original \
             bash "$repo_root/tools/modernized_local.sh" play
         ;;
@@ -92,34 +121,56 @@ case "${1:-}" in
         exec bash "$repo_root/tools/modernized_local.sh" remaster-textures "${2:-remastered}"
         ;;
     remaster-textures)
-        quality="${2:-remastered}"
-        case "$quality" in
-            balanced|remastered|enhanced) ;;
-            *) printf 'Expected balanced, remastered or enhanced.\n' >&2; exit 2 ;;
-        esac
+        select_profile "${2:-remastered}"
         capture_roots=("$alpha_private/texture-capture")
-        for capture in "$prior_private/texture-captures/"*/ "$remaster_private/texture-captures/"*/; do
+        for capture in "$prior_private/texture-captures/"*/ "$advanced_private/texture-captures/"*/ \
+                       "$remaster_private/texture-captures/"*/; do
             if [[ -d "$capture" ]]; then capture_roots+=("$capture"); fi
         done
         options=()
-        for usage in "$remaster_private/texture-usage/"*.json; do
+        for usage in "$prior_private/texture-usage/"*.json "$advanced_private/texture-usage/"*.json \
+                     "$remaster_private/texture-usage/"*.json; do
             if [[ -f "$usage" ]]; then options+=(--usage "$usage"); fi
         done
-        if [[ -f "$remaster_private/texture-overrides.json" ]]; then
-            options+=(--overrides "$remaster_private/texture-overrides.json")
-        elif [[ -f "$prior_private/texture-overrides.json" ]]; then
-            options+=(--overrides "$prior_private/texture-overrides.json")
-        fi
-        if [[ "$quality" == enhanced && -n "${BTGA_REALESRGAN_ROOT:-}" ]]; then
-            options+=(--neural-directory "$BTGA_REALESRGAN_ROOT")
-        fi
-        profile="$(pack_profile "$quality")"
-        output="$remaster_private/packs/$profile"
-        report="$remaster_private/reviews/$profile"
+        for revision in "$remaster_private" "$advanced_private" "$prior_private"; do
+            if [[ -f "$revision/texture-overrides.json" ]]; then
+                # MOD-014 recipe overrides belong to the new material profiles.
+                if [[ "$revision" == "$remaster_private" && "$quality" != material-remastered && "$quality" != ultra ]]; then
+                    continue
+                fi
+                options+=(--overrides "$revision/texture-overrides.json")
+                break
+            fi
+        done
+        if [[ -n "$neural_directory" ]]; then options+=(--neural-directory "$neural_directory"); fi
         python3 tools/remaster_textures.py build "$output" "${capture_roots[@]}" --profile "$quality" \
-            --extracted "$private_root/extracted" --report-dir "$report" "${options[@]}"
+            --extracted "$private_root/extracted" --report-dir "$report" "${options[@]}" \
+            --detail-strength "${BTGA_DETAIL_STRENGTH:-1}" --neural-strength "${BTGA_NEURAL_STRENGTH:-1}"
         python3 tools/remaster_textures.py validate "$output"
-        printf 'Private preview %s/review.html\n' "$report"
+        env -u BTGA_TEXTURE_PACK -u BTGA_REMASTER_MANIFEST bash "$repo_root/tools/modernized_local.sh" remaster-stats "$preset"
+        ;;
+    remaster-review|remaster-stats)
+        select_profile "${2:-remastered}"
+        resolve_pack
+        if [[ "$preset" == original ]]; then
+            printf 'Original profile · stock artwork.\n'
+            exit 0
+        fi
+        if [[ -z "$report" || ! -f "$report/transformations.json" || ! -f "$output/rt64.json" ]]; then
+            if [[ "$profile" == override ]]; then
+                printf 'Set BTGA_REMASTER_MANIFEST to the override pack’s transformations.json.\n' >&2
+            else
+                printf 'Prepare the %s pack with remaster-textures %s.\n' "$profile" "$preset" >&2
+            fi
+            exit 1
+        fi
+        printf 'Launch profile %s · pack %s\n' "$preset" "$profile"
+        python3 tools/texture_review.py "$report/transformations.json" --pack "$output"
+        printf 'Private review %s/review.html\n' "$report"
+        if [[ "$1" == remaster-review ]]; then
+            test -f "$report/review.html"
+            exec xdg-open "$report/review.html"
+        fi
         ;;
     archive-remaster)
         directory="$archive_root/12-technical-research/MOD-013"
@@ -129,7 +180,7 @@ case "${1:-}" in
         fi
         mkdir -p "$(dirname "$directory")"
         stage="$(mktemp -d "${directory}.XXXXXX")"
-        git archive HEAD -- COPYING PROJECT_HANDOFF.md docs/MOD-013-ADVANCED-VISUALS.md \
+        git archive 2a44357206348f79b76ea233de65f1e398951f2d -- COPYING PROJECT_HANDOFF.md docs/MOD-013-ADVANCED-VISUALS.md \
             docs/MODERNIZATION-TOOLKIT.md docs/MOD-002-MODEL-PIPELINE.md port/pc/README.md \
             assets/demo/scout-01.{glb,png,json} assets/demo/scout-v2 assets/modernized \
             tools/create_demo_tank.py tools/create_scout_v2.py tools/create_cinder.py \
@@ -485,7 +536,7 @@ case "${1:-}" in
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'MOD-013 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], archive-remaster\n' >&2
+        printf 'MOD-014 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], remaster-review [PROFILE], remaster-stats [PROFILE], archive-remaster\n' >&2
         printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
         printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2
