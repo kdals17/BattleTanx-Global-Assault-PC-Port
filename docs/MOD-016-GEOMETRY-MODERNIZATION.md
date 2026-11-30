@@ -10,8 +10,8 @@ Use the prepared Ubuntu 24.04 Distrobox on Bazzite and the existing [native prer
 cd "$HOME/Projects/BattleTanx-Modernized/evaluation/ghostship"
 git fetch origin feature/mod-016-geometry-modernization
 git switch feature/mod-016-geometry-modernization 2>/dev/null ||
-  git switch --track origin/feature/mod-016-geometry-modernization
-git merge --ff-only origin/feature/mod-016-geometry-modernization
+  git switch -c feature/mod-016-geometry-modernization FETCH_HEAD
+git merge --ff-only FETCH_HEAD
 distrobox enter battletanx-build -- bash -lc '
   cd "$HOME/Projects/BattleTanx-Modernized/evaluation/ghostship" &&
   bash tools/modernized_local.sh prepare-remaster geometry &&
@@ -36,7 +36,7 @@ Geometry inherits the scoped MOD-015 directional light, cool ambient shading, di
 
 [RT64 comparison with fixed texture pack and two turret poses](media/mod-016-geometry-comparison.webp)
 
-Both artwork poses used the same component lists. RT64 processed 30,720 turret, 58,080 hull-slot, and 35,520 commands for each track over 120 frames per pose. The hull-slot figure contains the freight pod’s 228 triangles per frame. The stock-geometry proxy and both artwork runs each presented 120 frames at 1280 × 720 on software Vulkan. These are original synthetic scenes. Physical retail placement, the owner corpus and RX 7800 XT performance still need a local run. The MOD-015 physical reference is 59.98 FPS average, 58.99 FPS 1% low, 21.95% GPU and 7.06% CPU utilization, zero failed presentations and 29 textures consumed over 60.01 seconds at 1440p.
+Both artwork poses used the same component lists. RT64 processed 30,720 turret, 58,080 hull-slot, and 35,520 commands for each track over 120 frames per pose. The hull-slot figure contains the freight pod’s 228 triangles per frame. The stock-geometry proxy and both artwork runs each presented 120 frames at 1280 × 720 on software Vulkan. The proxy sampled eight Geometry bindings and each artwork run sampled five. The two artwork captures differ in the turret and its immediate occlusion region. These are original synthetic scenes. Physical retail placement, the owner corpus and RX 7800 XT performance still need a local run. The MOD-015 physical reference is 59.98 FPS average, 58.99 FPS 1% low, 21.95% GPU and 7.06% CPU utilization, zero failed presentations and 29 textures consumed over 60.01 seconds at 1440p.
 
 ## Persistent private material assignments
 
