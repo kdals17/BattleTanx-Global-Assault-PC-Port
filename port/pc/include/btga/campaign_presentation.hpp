@@ -15,6 +15,7 @@ struct GuestTiming {
     std::uint64_t world_draws = 0;
     std::uint64_t visibility_cap_hits = 0;
     bool active = false;
+    bool mission_one = false;
     std::chrono::steady_clock::time_point observed{};
 };
 

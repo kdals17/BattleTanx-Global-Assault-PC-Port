@@ -24,7 +24,7 @@ enum class AspectRatioMode {
 };
 
 enum class PresentationFilter { Nearest, Linear, Pixel };
-enum class PresentationPreset { Original, Modern, Remastered, Enhanced, Performance, MaterialRemastered, Ultra };
+enum class PresentationPreset { Original, Modern, Remastered, Enhanced, Performance, MaterialRemastered, Ultra, VerticalSlice };
 
 std::optional<PresentationPreset> presentation_preset(std::string_view name);
 
@@ -97,6 +97,7 @@ struct PcSettings {
     float world_atmosphere = 0.0F;
     float world_surface_shading = 0.0F;
     bool wide_world_visibility = false;
+    bool mission_one_look = false;
     float master_volume = 1.0F;
     float music_volume = 1.0F;
     float effects_volume = 1.0F;

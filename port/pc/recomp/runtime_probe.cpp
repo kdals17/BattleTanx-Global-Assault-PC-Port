@@ -964,7 +964,7 @@ int runtime_main(int argc, char** argv) {
     if (preset_name && *preset_name) {
         const auto preset = btga::presentation_preset(preset_name);
         if (!preset) {
-            std::cerr << "Unknown presentation preset. Use original, remastered, enhanced, material-remastered, ultra or performance.\n";
+            std::cerr << "Unknown presentation preset. Use original, remastered, enhanced, material-remastered, vertical-slice, ultra or performance.\n";
             return 2;
         }
         settings_path = config_path / (*preset == btga::PresentationPreset::Performance
@@ -980,6 +980,13 @@ int runtime_main(int argc, char** argv) {
                 migrated.world_surface_shading = defaults.world_surface_shading;
                 migrated.save(settings_path);
             }
+        }
+        const auto material_settings_path = config_path / "settings-material-remastered.ini";
+        if (*preset == btga::PresentationPreset::VerticalSlice &&
+            !std::filesystem::exists(settings_path) && std::filesystem::exists(material_settings_path)) {
+            auto migrated = btga::PcSettings::load(material_settings_path);
+            migrated.mission_one_look = true;
+            migrated.save(settings_path);
         }
         if (!std::filesystem::exists(settings_path)) {
             const auto modern_settings_path = config_path / "settings-modern.ini";

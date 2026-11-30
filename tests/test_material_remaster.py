@@ -109,6 +109,41 @@ class MaterialRemasterTests(unittest.TestCase):
         mirror = detail.padded(luma, (False, False), 2, (True, True))
         self.assertEqual(mirror.getpixel((1, 2)), mirror.getpixel((2, 2)))
 
+    def test_slice_weathering_survives_mip_reduction(self):
+        tile = self.tile("grass")
+        mip = (24, 24)
+        base = remaster.material_enhance(tile, 6, "material", "material-remastered", "grass")
+        slice_image = remaster.material_enhance(tile, 6, "material", "vertical-slice", "grass")
+        old = base.convert("RGB").resize(mip, Image.Resampling.BOX)
+        current = slice_image.convert("RGB").resize(mip, Image.Resampling.BOX)
+        self.assertGreater(ImageStat.Stat(ImageChops.difference(old, current)).mean[0], 4)
+        chroma = ImageChops.difference(current.getchannel("R"), current.getchannel("B"))
+        self.assertGreater(ImageStat.Stat(chroma).stddev[0], 2)
+        self.assertEqual(base.getchannel("A").tobytes(), slice_image.getchannel("A").tobytes())
+
+    def test_slice_runtime_pack_keeps_ui_safe_and_reuses_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = {name: demo.source_art(name) for name in ("asphalt", "concrete", "decal")}
+            keys = {name: f"{i:016x}" for i, name in enumerate(source, 1)}
+            capture, usage, overrides = demo.make_capture(root, source, keys)
+            evidence = json.loads(usage.read_text())
+            evidence["textures"][keys["decal"]]["screen"] = 1
+            usage.write_text(json.dumps(evidence))
+            pack = root / "pack"
+            first = remaster.generate([capture], None, pack, "vertical-slice", overrides,
+                                      usage_paths=[usage], sheet=False)
+            self.assertEqual((first["generated"], first["enhanced_hashes"]), (2, 2))
+            database = json.loads((pack / "rt64.json").read_text())
+            self.assertEqual(remaster.validate_pack(pack, database), (2, 2))
+            manifest = json.loads((pack / "transformations.json").read_text())
+            self.assertEqual(manifest["textures"][keys["decal"]]["status"], "skipped")
+            self.assertEqual(manifest["textures"][keys["asphalt"]]["output_size"], [192, 192])
+            self.assertIn("Road resurfacing", manifest["textures"][keys["asphalt"]]["recipe_description"])
+            second = remaster.generate([capture], None, pack, "vertical-slice", overrides,
+                                       usage_paths=[usage], sheet=False)
+            self.assertEqual((second["generated"], second["reused"]), (0, 2))
+
     def test_pack_expansion_cache_aggregate_and_original(self):
         class Backend:
             error = ""

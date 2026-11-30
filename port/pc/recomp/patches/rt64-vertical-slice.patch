@@ -1,0 +1,121 @@
+--- a/src/common/rt64_user_configuration.h
++++ b/src/common/rt64_user_configuration.h
+@@ -92,2 +92,3 @@
+         Antialiasing antialiasing;
++        bool missionOneLook = false;
+         double resolutionMultiplier;
+--- a/src/hle/rt64_state.h
++++ b/src/hle/rt64_state.h
+@@ -140,2 +140,3 @@
+         Extended extended;
++        bool missionOnePresentation = false;
+
+--- a/src/hle/rt64_state.cpp
++++ b/src/hle/rt64_state.cpp
+@@ -782,2 +782,3 @@
+         workload.extended.campaignWorldPresentation = campaignWorldPresentation;
++        workload.extended.missionOnePresentation = missionOnePresentation;
+
+--- a/src/hle/rt64_workload.h
++++ b/src/hle/rt64_workload.h
+@@ -235,2 +235,3 @@
+             bool campaignWorldPresentation = false;
++            bool missionOnePresentation = false;
+         } extended;
+--- a/src/hle/rt64_workload_queue.h
++++ b/src/hle/rt64_workload_queue.h
+@@ -60,2 +60,3 @@
+             float worldSurfaceShading = 0.0f;
++            bool missionOneLook = false;
+             bool postBlendNoise = false;
+--- a/src/hle/rt64_workload_queue.cpp
++++ b/src/hle/rt64_workload_queue.cpp
+@@ -249,2 +249,3 @@
++        workloadConfig.missionOneLook = ext.sharedResources->userConfig.missionOneLook;
+         workloadConfig.fixRectLR = ext.sharedResources->enhancementConfig.rect.fixRectLR;
+         workloadConfig.worldAtmosphere = ext.sharedResources->userConfig.worldAtmosphere;
+@@ -628,2 +629,4 @@
+                     }
++                    drawParams.missionOneLook = workloadConfig.missionOneLook &&
++                        workload.extended.campaignWorldPresentation && workload.extended.missionOnePresentation;
+                     drawParams.postBlendNoise = workloadConfig.postBlendNoise;
+--- a/src/render/rt64_framebuffer_renderer.h
++++ b/src/render/rt64_framebuffer_renderer.h
+@@ -151,2 +151,3 @@
+             float worldSurfaceShading = 0.0f;
++            bool missionOneLook = false;
+         };
+--- a/src/render/rt64_framebuffer_renderer_call.h
++++ b/src/render/rt64_framebuffer_renderer_call.h
+@@ -41,2 +41,3 @@
+                 float worldSurfaceShading;
++                bool missionOneLook;
+                 bool vertexTestZ : 1;
+--- a/src/render/rt64_framebuffer_renderer.cpp
++++ b/src/render/rt64_framebuffer_renderer.cpp
+@@ -601,2 +601,3 @@
+                 rasterParams.renderIndex = i;
++                rasterParams.missionOneLook = triangles.missionOneLook ? 1u : 0u;
+                 rasterParams.worldAtmosphere = triangles.worldAtmosphere;
+@@ -1605,2 +1606,3 @@
+                         triangles.shaderDesc = call.shaderDesc;
++                        triangles.missionOneLook = perspProj && p.missionOneLook;
+                         triangles.worldAtmosphere = perspProj ? p.worldAtmosphere : 0.0f;
+--- a/src/shared/rt64_raster_params.h
++++ b/src/shared/rt64_raster_params.h
+@@ -17,2 +17,3 @@
+         float2 viewportCenter;
++        uint missionOneLook;
+     };
+--- a/src/shaders/RasterPS.hlsl
++++ b/src/shaders/RasterPS.hlsl
+@@ -70,2 +70,28 @@
+     return color;
++}
++
++// A soft key and a blue-gray airlight term for the opening urban mission.
++// Use the same geometric derivatives as the legacy contrast pass. They affect RGB only.
++float3 applyMissionOneLighting(float3 color, float4 position, float3 fogColor) {
++    const float depth = rcp(max(position.w, 0.00001f));
++    const float2 ray = (position.xy - gConstants.viewportCenter) * gConstants.halfPixelOffset;
++    const float aspect = abs(gConstants.halfPixelOffset.y / gConstants.halfPixelOffset.x);
++    const float3 viewPosition = float3(ray * float2(aspect, 1.0f) * depth * 0.67f, depth);
++    const float3 n = cross(ddx(viewPosition), ddy(viewPosition));
++    const float normalSize = dot(n, n);
++    const float3 normal = n * rsqrt(max(normalSize, 1e-12f));
++    const float key = abs(dot(normal, float3(-0.36f, 0.80f, 0.48f)));
++    const float3 shade = lerp(float3(0.74f, 0.83f, 0.94f), float3(1.37f, 1.24f, 1.05f), key);
++    const float3 graded = color * lerp(1.0f.xxx, shade, 0.80f) + float3(0.008f, 0.013f, 0.020f);
++    const float distanceWeight = smoothstep(550.0f, 3400.0f, depth);
++    const float fogWeight = step(0.06f, max(fogColor.r, max(fogColor.g, fogColor.b)));
++    const float3 airlight = lerp(float3(0.36f, 0.44f, 0.52f), fogColor, fogWeight * 0.52f);
++    return lerp(graded, airlight, distanceWeight * 0.35f);
++}
++
++// Keep the sprite's original opacity/falloff and boost only its hot core.
++float3 applyMissionOneCombatAccent(float3 color, float alpha) {
++    const float warmth = smoothstep(0.08f, 0.32f, color.r - color.b);
++    const float hot = smoothstep(0.40f, 0.87f, color.r) * smoothstep(0.18f, 0.68f, alpha);
++    return color + min(0.22f.xxx, (1.0f - saturate(color)) * float3(0.95f, 0.60f, 0.22f)) * warmth * hot;
+ }
+@@ -252,7 +278,15 @@
+     const bool alphaBlend = (otherMode.cycleType() != G_CYC_COPY) && Blender::usesAlphaBlend(otherMode);
+-    if (!alphaBlend && (gConstants.worldAtmosphere > 0.0f || gConstants.worldSurfaceShading > 0.0f) &&
+-        otherMode.cycleType() < G_CYC_COPY && otherMode.zCmp() && otherMode.zUpd() &&
+-        otherMode.zMode() == ZMODE_OPA && !zSourcePrim && !otherMode.cvgXAlpha() &&
+-        otherMode.alphaCompare() == 0) {
+-        resultColor.rgb = applyWorldPresentation(resultColor.rgb, vertexPosition, blInputs.fogColor);
++    const bool missionLook = gConstants.missionOneLook != 0u;
++    const bool depthTested = otherMode.cycleType() < G_CYC_COPY && otherMode.zCmp() && !zSourcePrim;
++    if (!alphaBlend && depthTested && otherMode.zUpd() && otherMode.zMode() == ZMODE_OPA &&
++        !otherMode.cvgXAlpha() && otherMode.alphaCompare() == 0) {
++        if (missionLook) {
++            resultColor.rgb = applyMissionOneLighting(resultColor.rgb, vertexPosition, blInputs.fogColor.rgb);
++        } else if (gConstants.worldAtmosphere > 0.0f || gConstants.worldSurfaceShading > 0.0f) {
++            resultColor.rgb = applyWorldPresentation(resultColor.rgb, vertexPosition, blInputs.fogColor);
++        }
++    } else if (missionLook && alphaBlend && depthTested && !otherMode.zUpd() &&
++               otherMode.zMode() == ZMODE_XLU && !otherMode.cvgXAlpha() &&
++               otherMode.alphaCompare() == 0 && otherMode.forceBlend()) {
++        resultColor.rgb = applyMissionOneCombatAccent(resultColor.rgb, resultColor.a);
+     }

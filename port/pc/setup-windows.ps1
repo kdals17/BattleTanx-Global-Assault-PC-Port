@@ -122,8 +122,15 @@ if ($LASTEXITCODE -ne 0) {
         "Applying the BattleTanx presentation patch"
 }
 Apply-CheckedPatch $rt64 $remasterPatch "Applying the BattleTanx remaster patch"
-Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-advanced-visuals.patch") `
-    "Applying the BattleTanx advanced visuals patch"
+$materialPatch = Join-Path $root "port\pc\recomp\patches\rt64-material-remaster.patch"
+& git -C $rt64 apply --reverse --ignore-space-change --check $materialPatch 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-advanced-visuals.patch") `
+        "Applying the BattleTanx advanced visuals patch"
+}
+Apply-CheckedPatch $rt64 $materialPatch "Applying the BattleTanx material remaster patch"
+Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-vertical-slice.patch") `
+    "Applying the BattleTanx vertical slice patch"
 
 $recompBuild = Join-Path $n64Recomp "build"
 Invoke-Checked $cmake @(

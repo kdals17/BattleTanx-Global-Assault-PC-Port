@@ -37,9 +37,11 @@ int main() {
     put(0x126E54, 62500000);
     memory[0x2194A4 ^ 3] = 1;
     memory[0x2194A5 ^ 3] = 1;
+    put(0x3A8310, 3);
+    put(0x1254C0 + 3 * 4, 0x80124B80U);
     btga::observe_guest_update(memory);
     auto sample = btga::guest_timing();
-    require(sample.active && sample.active_updates == before.active_updates + 1 &&
+    require(sample.mission_one && sample.active && sample.active_updates == before.active_updates + 1 &&
             sample.game_clock_ticks == 700 && sample.guest_clock_rate_hz == 62500000, "single-player gameplay timing unavailable");
 
     constexpr std::size_t axes = 0x2194B4 + 0x10;
@@ -58,8 +60,18 @@ int main() {
     require(get_float(axes) == 2.0F && get_float(axes + 4) == -4.0F, "guest cull basis was not restored");
     require(btga::guest_timing().world_draws == before.world_draws + 1, "wide draw was not recorded");
     memory[0x2194A5 ^ 3] = 2;
-    require(!btga::WideWorldView{memory}, "split-screen entered the wide pass");
+    btga::observe_guest_update(memory);
+    require(!btga::WideWorldView{memory} && !btga::guest_timing().mission_one,
+            "split-screen entered the mission one pass");
     memory[0x2194A5 ^ 3] = 1;
+    put(0x3A8310, 5);
+    btga::observe_guest_update(memory);
+    require(btga::guest_timing().active && !btga::guest_timing().mission_one,
+            "later campaign entered the mission one pass");
+    put(0x3A8310, 0xFFFFFFFFU);
+    btga::observe_guest_update(memory);
+    require(!btga::guest_timing().mission_one, "invalid campaign index entered the mission one pass");
+    put(0x3A8310, 3);
     put(0x2195CC, 5);
     btga::observe_guest_update(memory);
     require(!btga::WideWorldView{memory} && !btga::guest_timing().active,
@@ -67,7 +79,7 @@ int main() {
     put(0x2195CC, 3);
     put(0x117EB4, 10);
     btga::observe_guest_update(memory);
-    require(!btga::WideWorldView{memory} && !btga::guest_timing().active,
+    require(!btga::WideWorldView{memory} && !btga::guest_timing().mission_one && !btga::guest_timing().active,
             "scripted camera entered the wide pass or active timing");
     put(0x117EB4, 0);
     memory[(0x2194B4 + 0x24) ^ 3] = 1;
@@ -112,8 +124,12 @@ int main() {
     settings.render_scale = 9.0F;
     settings.validate();
     require(settings.render_scale == 9.0F, "4K internal target rejected");
+    settings.apply_presentation_preset(*btga::presentation_preset("vertical-slice"));
+    require(settings.mission_one_look && settings.render_scale == 6.0F && settings.frame_limit == 60 &&
+            settings.antialiasing == 2 && !settings.mod_independent_turret && !settings.mod_extended_visibility,
+            "vertical slice changed gameplay or presentation targets");
     settings.apply_presentation_preset(*btga::presentation_preset("performance"));
-    require(settings.world_atmosphere == 0 && settings.world_surface_shading == 0,
+    require(!settings.mission_one_look && settings.world_atmosphere == 0 && settings.world_surface_shading == 0,
             "performance preset enables world effects");
     settings.apply_presentation_preset(*btga::presentation_preset("original"));
     require(!settings.wide_world_visibility && settings.tonality == 0 && !settings.texture_packs_enabled &&

@@ -18,6 +18,11 @@ constexpr std::size_t game_clock = 0x21945C;
 constexpr std::size_t guest_os_clock_rate = 0x126E50;
 constexpr std::size_t update_mode = 0x2195CC;
 constexpr std::size_t game_mode = 0x2195DC;
+// The USA Rev 0 progress index includes story cards. Identify the first
+// playable entry by the configuration pointer used by func_800E9424.
+constexpr std::size_t campaign_index = 0x3A8310;
+constexpr std::size_t campaign_entries = 0x1254C0;
+constexpr std::uint32_t first_mission_config = 0x80124B80;
 constexpr std::size_t visibility_columns = 0x237180;
 constexpr std::size_t column_count = 3 * 100;
 constexpr std::size_t column_size = 8;
@@ -48,6 +53,12 @@ void observe_guest_update(std::span<const std::uint8_t> rdram) {
     ++timing.updates;
     timing.active = active_gameplay(rdram);
     if (timing.active) ++timing.active_updates;
+    timing.mission_one = false;
+    if (timing.active && rdram[humans ^ 3] == 1 && rdram[players ^ 3] == 1 &&
+        rdram.size() >= campaign_index + 4) {
+        const auto index = load_word(rdram, campaign_index);
+        timing.mission_one = index < 34 && load_word(rdram, campaign_entries + index * 4) == first_mission_config;
+    }
     timing.game_clock_ticks = load_word(rdram, game_clock);
     timing.guest_clock_rate_hz = (std::uint64_t{load_word(rdram, guest_os_clock_rate)} << 32) |
                                  load_word(rdram, guest_os_clock_rate + 4);

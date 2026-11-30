@@ -164,6 +164,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--neural-directory", type=Path)
     parser.add_argument("--rt64-capture", type=Path, help="Use actual hashes from the synthetic RT64 preview")
+    parser.add_argument("--vertical-slice", action="store_true", help="Also build the mission-one finish pack")
     parser.add_argument("--packs-only", action="store_true", help="Skip the swatch comparison image")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -195,7 +196,10 @@ def main():
                   for name in NAMES if name not in {"cutout", "decal"}}
         generate([capture], None, args.output / "pack-conservative-example", "enhanced",
                  legacy, report_dir=args.output / "conservative-example", usage_paths=[evidence])
-    for quality in ("material-remastered", "ultra"):
+    qualities = ("material-remastered", "ultra")
+    if args.vertical_slice:
+        qualities += ("vertical-slice",)
+    for quality in qualities:
         pack = args.output / f"pack-{quality}"
         report = args.output / quality
         for attempt in ("initial", "reuse"):

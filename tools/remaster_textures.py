@@ -21,6 +21,7 @@ except ImportError:
     raise SystemExit("Install Pillow in the build container (sudo apt install python3-pil).")
 
 from material_detail import RECIPES, add_detail, bleed_rgb, padded, preserve_cutout_coverage
+from slice_materials import FINISHES, apply_finish
 from texture_review import aggregate, format_stats
 from texture_reconstruction import VulkanReconstruction, reconstruct_luminance
 from modern_textures import HASH, HASH_VERSION, atomic_write, pack_rgba8_dds, preview_tile, read_tile
@@ -30,8 +31,9 @@ PROFILES = {
     "original": (1, 256, 0), "balanced": (2, 256, 48),
     "remastered": (4, 512, 128), "enhanced": (8, 768, 192),
     "material-remastered": (4, 384, 128), "ultra": (6, 512, 192),
+    "vertical-slice": (6, 384, 128),
 }
-MATERIAL_PROFILES = {"material-remastered", "ultra"}
+MATERIAL_PROFILES = {"material-remastered", "ultra", "vertical-slice"}
 USAGE_KINDS = ("opaque_world", "other_world", "screen", "alpha_test_world", "decal_world")
 MiB = 1024 * 1024
 MAX_SOURCES = 8192
@@ -357,8 +359,11 @@ def material_enhance(tile, factor, method, quality, material=None, backend=None,
     border = pad * factor
     high = high.crop((border, border, border + source.width * factor, border + source.height * factor))
     if material and detail_strength:
+        seed = int(tile.digest[:16], 16)
         strength = (1.55 if quality == "ultra" else 1.0) * detail_strength
-        high = add_detail(high, material, tile.sampler, tile.mirror, int(tile.digest[:16], 16), strength)
+        high = add_detail(high, material, tile.sampler, tile.mirror, seed, strength)
+        if quality == "vertical-slice":
+            high = apply_finish(high, material, tile.sampler, tile.mirror, seed, detail_strength)
     return high
 
 
@@ -583,6 +588,12 @@ def generate_locked(roots, extracted, output, quality, overrides, sheet, report_
             method, reason = "skip", "original profile"
         if alpha[0] == tile.image.width * tile.image.height:
             method, reason = "skip", "fully transparent"
+        if quality == "vertical-slice" and method != "skip":
+            if tile.usage["screen"]:
+                method, reason = "skip", "vertical slice protects screen and shared artwork"
+            elif (method == "material" and not tile.provenance and key not in overrides and
+                  tile.usage["opaque_world"] < 8):
+                method, reason = "skip", "vertical slice finish needs world-use evidence"
         if material_pipeline and method == "material" and tile.usage["screen"]:
             method, reason = "skip", "material recipe would also modify screen draws"
         if not opaque and method in {"detail", "conservative", "material"}:
@@ -617,7 +628,8 @@ def generate_locked(roots, extracted, output, quality, overrides, sheet, report_
             mode = reconstructor.identity if reconstructor else "local"
             recipe = (RECIPE, PIL_VERSION, tile.digest, tile.sampler, tile.mirror, factor, method, quality, mode)
             if material_pipeline:
-                recipe += (1, material, detail_strength if material else 0, neural_strength if reconstructor else 0)
+                recipe += (2 if quality == "vertical-slice" else 1, material,
+                           detail_strength if material else 0, neural_strength if reconstructor else 0)
             candidate = hashlib.sha256(json.dumps(recipe).encode()).hexdigest() + ".dds"
             file = output / candidate
             duplicate = candidate in unique
@@ -690,7 +702,8 @@ def generate_locked(roots, extracted, output, quality, overrides, sheet, report_
         entry.update(status="enhanced", method=method, output_size=size, file=name,
                      dds_sha256=checksums[name], deduplicated=duplicate, reconstruction=mode,
                      processing=treatment, cache="deduplicated" if duplicate else "reused" if cached else "generated",
-                     recipe_description=RECIPES[material].description if material else "",
+                     recipe_description=(FINISHES[material][3] if quality == "vertical-slice" and material in FINISHES
+                                         else RECIPES[material].description if material else ""),
                      detail_strength=detail_strength if material else 0,
                      neural_strength=neural_strength if reconstructor else 0)
     for key, reason in sorted(unsupported.items()):

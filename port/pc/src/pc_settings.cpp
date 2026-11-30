@@ -149,6 +149,7 @@ void apply_key(PcSettings& settings, std::string_view key, std::string_view valu
     else if (key == "video.tonality") parse_number(value, settings.tonality);
     else if (key == "video.world_atmosphere") parse_number(value, settings.world_atmosphere);
     else if (key == "video.world_surface_shading") parse_number(value, settings.world_surface_shading);
+    else if (key == "video.mission_one_look") parse_bool(value, settings.mission_one_look);
     else if (key == "video.wide_world_visibility") parse_bool(value, settings.wide_world_visibility);
     else if (key == "audio.master_volume") parse_number(value, settings.master_volume);
     else if (key == "audio.music_volume") parse_number(value, settings.music_volume);
@@ -239,6 +240,7 @@ std::optional<PresentationPreset> presentation_preset(std::string_view name) {
     if (name == "remastered") return PresentationPreset::Remastered;
     if (name == "enhanced") return PresentationPreset::Enhanced;
     if (name == "material-remastered") return PresentationPreset::MaterialRemastered;
+    if (name == "vertical-slice") return PresentationPreset::VerticalSlice;
     if (name == "ultra") return PresentationPreset::Ultra;
     if (name == "performance") return PresentationPreset::Performance;
     return std::nullopt;
@@ -257,7 +259,8 @@ void PcSettings::apply_presentation_preset(PresentationPreset preset) {
     const bool performance = preset == PresentationPreset::Performance;
     const bool legacy_modern = preset == PresentationPreset::Modern;
     const bool enhanced = preset == PresentationPreset::Enhanced;
-    const bool material = preset == PresentationPreset::MaterialRemastered;
+    mission_one_look = preset == PresentationPreset::VerticalSlice;
+    const bool material = preset == PresentationPreset::MaterialRemastered || mission_one_look;
     const bool ultra = preset == PresentationPreset::Ultra;
     window_mode = original ? WindowMode::Windowed : WindowMode::Borderless;
     window_width = original ? 960 : 2560;
@@ -328,6 +331,7 @@ void PcSettings::save(const std::filesystem::path& path) const {
     stream << "video.tonality=" << clean.tonality << '\n';
     stream << "video.world_atmosphere=" << clean.world_atmosphere << '\n';
     stream << "video.world_surface_shading=" << clean.world_surface_shading << '\n';
+    stream << "video.mission_one_look=" << clean.mission_one_look << '\n';
     stream << "video.wide_world_visibility=" << clean.wide_world_visibility << '\n';
     stream << "audio.master_volume=" << clean.master_volume << '\n';
     stream << "audio.music_volume=" << clean.music_volume << '\n';

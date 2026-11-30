@@ -87,8 +87,7 @@ def rows(path, columns):
                             "visibility_cap_hits", "resident_dds", "consumed_hashes")
         fields = set(reader.fieldnames or ())
         extension = campaign_columns if set(campaign_columns) <= fields else ()
-        if "guest_clock_rate_hz" in fields:
-            extension += ("guest_clock_rate_hz",)
+        extension += tuple(name for name in ("guest_clock_rate_hz", "mission_one") if name in fields)
         for row in reader:
             try:
                 parsed.append({key: int(row[key]) for key in (*columns, *extension)})
@@ -143,6 +142,8 @@ def describe_frames(frames):
             "peak_resident_replacement_files": max(f["resident_dds"] for f in visible),
             "distinct_replacement_hashes_used_this_launch": max(f["consumed_hashes"] for f in visible),
         })
+        if "mission_one" in first:
+            summary["mission_one_present_percent"] = round(100 * sum(f["mission_one"] for f in visible) / len(visible), 2)
         divisors = {f.get("guest_clock_rate_hz") for f in visible if f.get("guest_clock_rate_hz")}
         if len(divisors) == 1:
             divisor = divisors.pop()
@@ -200,7 +201,7 @@ def describe_log(path):
                         pass
                 elif match := re.fullmatch(r"BTGA_VIDEO settings (scale=[0-9.]+ aspect=[0-9a-z_:]+ target=\d+ "
                                            r"requested_msaa=\d+ vsync=[01] grade=[0-9.]+ filter=[0-2] three_point=[01]"
-                                           r"(?: tone=[0-9.]+ wide_world=[01])?(?: atmosphere=[0-9.]+ surface=[0-9.]+)?)\s*", line):
+                                           r"(?: tone=[0-9.]+ wide_world=[01])?(?: mission_one_look=[01])?(?: atmosphere=[0-9.]+ surface=[0-9.]+)?)\s*", line):
                     settings.append(dict(kv.split("=") for kv in match[1].split()))
                 elif match := re.fullmatch(r"BTGA_VIDEO texture_packs_loaded=(\d+)\s*", line):
                     counts["last_reported_pack_count"] = int(match[1])
@@ -269,7 +270,9 @@ def bundle(directory, preset, vehicle, status):
                "render": render, "utilization": utilization,
                "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    label = "MOD-014" if os.environ.get("BTGA_BENCHMARK_LABEL") == "MOD-014" else "MOD-013"
+    label = os.environ.get("BTGA_BENCHMARK_LABEL", "")
+    if label not in {"MOD-014", "MOD-015"}:
+        label = "MOD-013"
     lines = [f"{label} · {preset} · process exit {status}"]
     if bounds:
         mode = render["presented_textures"][0]
@@ -315,7 +318,7 @@ def bundle(directory, preset, vehicle, status):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("preset", choices=("modern", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
+    parser.add_argument("preset", choices=("modern", "slice", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
     parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original"))
     parser.add_argument("launch", nargs=argparse.REMAINDER)
     args = parser.parse_args()

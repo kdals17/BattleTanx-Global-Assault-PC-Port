@@ -176,6 +176,7 @@ void configure_presentation(RT64::UserConfiguration& config, const btga::PcSetti
     config.threePointFiltering = settings.three_point_filtering;
     config.presentationColorGrade = settings.color_grade;
     config.presentationTonality = settings.tonality;
+    config.missionOneLook = settings.mission_one_look;
     config.worldAtmosphere = settings.world_atmosphere;
     config.worldSurfaceShading = settings.world_surface_shading;
     config.refreshRate = settings.frame_limit > 0 ? Config::RefreshRate::Manual : Config::RefreshRate::Original;
@@ -437,7 +438,7 @@ public:
                     }
                     frame_trace_ << "time_us,output_w,output_h,source_w,source_h,input_hz,target_hz,"
                                     "msaa,extra,submitted,vi,game_updates,replacement_uses,active_updates,"
-                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes,guest_clock_rate_hz\n";
+                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes,guest_clock_rate_hz,mission_one\n";
                     frame_trace_.flush();
                     configuration.frameCallback = [this](const auto& sample) { record_frame(sample); };
                 } else {
@@ -519,6 +520,7 @@ public:
         const auto timing = btga::guest_timing();
         app_->state->campaignWorldPresentation = timing.active &&
             std::chrono::steady_clock::now() - timing.observed < std::chrono::milliseconds(250);
+        app_->state->missionOnePresentation = app_->state->campaignWorldPresentation && timing.mission_one;
         app_->state->rsp->reset();
         app_->interpreter->loadUCodeGBI(task->t.ucode & 0x3FFFFFFU,
                                        task->t.ucode_data & 0x3FFFFFFU, true);
@@ -536,6 +538,7 @@ public:
         // uninitialized emulated memory.
         if (btga::preboot_online_waiting()) return;
         app_->state->campaignWorldPresentation = false;
+        app_->state->missionOnePresentation = false;
         app_->processDisplayLists(app_->core.RDRAM, address, 0, true);
     }
     void update_screen() override {
@@ -2169,6 +2172,7 @@ private:
                   << " filter=" << static_cast<int>(settings.presentation_filter)
                   << " three_point=" << settings.three_point_filtering
                   << " tone=" << settings.tonality << " wide_world=" << settings.wide_world_visibility
+                  << " mission_one_look=" << settings.mission_one_look
                   << " atmosphere=" << settings.world_atmosphere << " surface=" << settings.world_surface_shading << '\n';
     }
 
@@ -2201,7 +2205,7 @@ private:
                      << ',' << timing.active_updates << ',' << timing.game_clock_ticks << ',' << gameplay
                      << ',' << timing.world_draws << ',' << timing.visibility_cap_hits
                      << ',' << trace_texture_counts_.first << ',' << trace_texture_counts_.second
-                     << ',' << timing.guest_clock_rate_hz << '\n';
+                     << ',' << timing.guest_clock_rate_hz << ',' << (gameplay && timing.mission_one) << '\n';
         trace_dirty_ = true;
         if (++trace_rows_ % 60 == 0) frame_trace_.flush();
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(time - trace_start_);
@@ -2312,6 +2316,7 @@ private:
                     ImGui::Checkbox("Original three-point texture filtering", &draft_settings_.three_point_filtering);
                     ImGui::SliderFloat("Color grade", &draft_settings_.color_grade, 0.0F, 1.0F, "%.2f");
                     ImGui::SliderFloat("Tonal shading", &draft_settings_.tonality, 0.0F, 1.0F, "%.2f");
+                    ImGui::Checkbox("Mission one lighting and combat accents", &draft_settings_.mission_one_look);
                     ImGui::SliderFloat("Campaign aerial haze", &draft_settings_.world_atmosphere, 0.0F, 1.0F, "%.2f");
                     ImGui::SliderFloat("Campaign surface contrast", &draft_settings_.world_surface_shading, 0.0F, 1.0F, "%.2f");
                     ImGui::Checkbox("16:9 campaign world visibility", &draft_settings_.wide_world_visibility);

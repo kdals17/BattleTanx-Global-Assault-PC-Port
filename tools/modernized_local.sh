@@ -15,27 +15,32 @@ alpha_private="$private_root/MOD-011"
 prior_private="$private_root/MOD-012"
 advanced_private="$private_root/MOD-013"
 remaster_private="$private_root/MOD-014"
+slice_private="$private_root/MOD-015"
 
 select_profile() {
     case "$1" in
+        slice|vertical-slice) preset=slice; native_preset=vertical-slice; quality=vertical-slice ;;
         remastered|modern) preset=remastered; native_preset=material-remastered; quality=material-remastered ;;
         ultra) preset=ultra; native_preset=ultra; quality=ultra ;;
         conservative|enhanced) preset=conservative; native_preset=enhanced; quality=enhanced ;;
         performance|balanced) preset=performance; native_preset=performance; quality=balanced ;;
         original) preset=original; native_preset=original; quality=original ;;
-        *) printf 'Expected original, performance, conservative, remastered or ultra.\n' >&2; exit 2 ;;
+        *) printf 'Expected slice, remastered, ultra, conservative, performance or original.\n' >&2; exit 2 ;;
     esac
     profile="$preset"
     neural_directory="${BTGA_REALESRGAN_ROOT:-}"
     if [[ -z "$neural_directory" && -x "$HOME/.local/share/btga-realesrgan/20220424/realesrgan-ncnn-vulkan" ]]; then
         neural_directory="$HOME/.local/share/btga-realesrgan/20220424"
     fi
-    if [[ "${BTGA_NEURAL:-1}" == 0 || "$preset" == original || "$preset" == performance ]]; then
+    if [[ "${BTGA_NEURAL:-1}" == 0 || "$preset" == original || "$preset" == performance ||
+          ( "$preset" == slice && "${BTGA_NEURAL:-0}" != 1 ) ]]; then
         neural_directory=""
     fi
     if [[ -n "$neural_directory" ]]; then profile="$profile-ai"; fi
-    output="$remaster_private/packs/$profile"
-    report="$remaster_private/reviews/$profile"
+    local revision="$remaster_private"
+    if [[ "$preset" == slice ]]; then revision="$slice_private"; fi
+    output="$revision/packs/$profile"
+    report="$revision/reviews/$profile"
 }
 
 
@@ -46,6 +51,15 @@ resolve_pack() {
         local manifest="${BTGA_REMASTER_MANIFEST:-}"
         report="${manifest%/transformations.json}"
         profile=override
+    elif [[ ! -f "$output/rt64.json" && "$preset" == slice ]]; then
+        local previous=remastered
+        if [[ "$profile" == slice-ai ||
+              ! -f "$remaster_private/packs/$previous/rt64.json" ]]; then previous=remastered-ai; fi
+        if [[ -f "$remaster_private/packs/$previous/rt64.json" ]]; then
+            output="$remaster_private/packs/$previous"
+            report="$remaster_private/reviews/$previous"
+            profile="MOD-014/$previous"
+        fi
     elif [[ ! -f "$output/rt64.json" && ( "$preset" == conservative || "$preset" == performance ) ]]; then
         local old_profile="$quality"
         if [[ "$profile" == conservative-ai ]]; then old_profile=enhanced-ai; fi
@@ -64,27 +78,27 @@ resolve_pack() {
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-014-material-remaster ]]; then
-            printf 'Switch to feature/mod-014-material-remaster before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-015-vertical-slice-remaster ]]; then
+            printf 'Switch to feature/mod-015-vertical-slice-remaster before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-014-material-remaster
+        git fetch origin feature/mod-015-vertical-slice-remaster
         git merge --ff-only FETCH_HEAD
         ;;
     play-remastered|play-modern)
-        select_profile "${2:-remastered}"
+        select_profile "${2:-slice}"
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
         mkdir -p "$diagnostics_root"
-        run="$(mktemp -d "$diagnostics_root/MOD-014-$preset.XXXXXX")"
+        run="$(mktemp -d "$diagnostics_root/MOD-015-$preset.XXXXXX")"
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
             BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
             BTGA_MODEL_CAPTURE_PATH
         export BTGA_PRESENTATION_PRESET="$native_preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
-        export BTGA_BENCHMARK_LABEL=MOD-014
-        export BTGA_PRIVATE_TEXTURE_DUMP="$remaster_private/texture-captures/${run##*/}"
-        export BTGA_TEXTURE_USAGE_PATH="$remaster_private/texture-usage/${run##*/}.json"
+        export BTGA_BENCHMARK_LABEL=MOD-015
+        export BTGA_PRIVATE_TEXTURE_DUMP="$slice_private/texture-captures/${run##*/}"
+        export BTGA_TEXTURE_USAGE_PATH="$slice_private/texture-usage/${run##*/}.json"
         export BTGA_BENCHMARK_SECONDS="${BTGA_BENCHMARK_SECONDS:-60}"
         if [[ ! "$BTGA_BENCHMARK_SECONDS" =~ ^(0|[1-9][0-9]{0,3})$ ]] || (( BTGA_BENCHMARK_SECONDS > 3600 )); then
             printf 'BTGA_BENCHMARK_SECONDS must be between 0 and 3600.\n' >&2
@@ -118,24 +132,35 @@ case "${1:-}" in
         ;;
     prepare-remaster)
         bash "$repo_root/tools/modernized_local.sh" build
-        exec bash "$repo_root/tools/modernized_local.sh" remaster-textures "${2:-remastered}"
+        exec bash "$repo_root/tools/modernized_local.sh" remaster-textures "${2:-slice}" --allow-no-capture
         ;;
     remaster-textures)
-        select_profile "${2:-remastered}"
+        select_profile "${2:-slice}"
         capture_roots=("$alpha_private/texture-capture")
         for capture in "$prior_private/texture-captures/"*/ "$advanced_private/texture-captures/"*/ \
-                       "$remaster_private/texture-captures/"*/; do
+                       "$remaster_private/texture-captures/"*/ "$slice_private/texture-captures/"*/; do
             if [[ -d "$capture" ]]; then capture_roots+=("$capture"); fi
         done
+        if [[ "$preset" == slice && "${3:-}" == --allow-no-capture ]]; then
+            has_capture=false
+            for capture in "${capture_roots[@]}"; do
+                if compgen -G "$capture/*.v5.tile.json" >/dev/null; then has_capture=true; break; fi
+            done
+            if [[ "$has_capture" == false ]]; then
+                printf 'Native build ready. Play the slice and capture private materials with F8.\n'
+                exit 0
+            fi
+        fi
         options=()
         for usage in "$prior_private/texture-usage/"*.json "$advanced_private/texture-usage/"*.json \
-                     "$remaster_private/texture-usage/"*.json; do
+                     "$remaster_private/texture-usage/"*.json "$slice_private/texture-usage/"*.json; do
             if [[ -f "$usage" ]]; then options+=(--usage "$usage"); fi
         done
-        for revision in "$remaster_private" "$advanced_private" "$prior_private"; do
+        for revision in "$slice_private" "$remaster_private" "$advanced_private" "$prior_private"; do
             if [[ -f "$revision/texture-overrides.json" ]]; then
-                # MOD-014 recipe overrides belong to the new material profiles.
-                if [[ "$revision" == "$remaster_private" && "$quality" != material-remastered && "$quality" != ultra ]]; then
+                if [[ "$revision" == "$slice_private" && "$preset" != slice ]]; then continue; fi
+                if [[ "$revision" == "$remaster_private" && "$quality" != material-remastered &&
+                      "$quality" != ultra && "$quality" != vertical-slice ]]; then
                     continue
                 fi
                 options+=(--overrides "$revision/texture-overrides.json")
@@ -150,7 +175,7 @@ case "${1:-}" in
         env -u BTGA_TEXTURE_PACK -u BTGA_REMASTER_MANIFEST bash "$repo_root/tools/modernized_local.sh" remaster-stats "$preset"
         ;;
     remaster-review|remaster-stats)
-        select_profile "${2:-remastered}"
+        select_profile "${2:-slice}"
         resolve_pack
         if [[ "$preset" == original ]]; then
             printf 'Original profile · stock artwork.\n'
@@ -536,7 +561,7 @@ case "${1:-}" in
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'MOD-014 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], remaster-review [PROFILE], remaster-stats [PROFILE], archive-remaster\n' >&2
+        printf 'MOD-015 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], remaster-review [PROFILE], remaster-stats [PROFILE], archive-remaster\n' >&2
         printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
         printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2

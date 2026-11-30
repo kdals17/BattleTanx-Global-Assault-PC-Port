@@ -100,7 +100,7 @@ class ModernBenchmarkTests(unittest.TestCase):
             (path / "game.log").write_text(
                 "path information should stay private\n"
                 "BTGA_VIDEO settings scale=6 aspect=16:9 target=60 requested_msaa=2 vsync=1 "
-                "grade=0.65 filter=1 three_point=0\n"
+                "grade=0.65 filter=1 three_point=0 tone=0.45 wide_world=1 mission_one_look=1 atmosphere=0.68 surface=0.8\n"
                 'BTGA_QUEUE {"slot":1,"frame":50}\n'
                 "BTGA_HULL fallback frame=31 slot=0 reason=invalid_graphics_bank\n"
                 "BTGA_VIDEO benchmark stopped\n"
@@ -115,6 +115,7 @@ class ModernBenchmarkTests(unittest.TestCase):
             self.assertEqual(result["utilization"]["system_cpu_busy_percent"], 20)
             self.assertEqual(result["utilization"]["amd_gpu_busy_percent_by_pci"]["0000:03:00.0"], 20)
             self.assertEqual(result["sampled_vehicle_components"], ["hull"])
+            self.assertEqual(result["settings"][0]["mission_one_look"], "1")
             with zipfile.ZipFile(path / "benchmark.zip") as bundle:
                 self.assertEqual(bundle.namelist(), ["summary.json", "summary.txt"])
                 self.assertNotIn(b"should stay private", bundle.read("summary.json"))
@@ -131,7 +132,7 @@ class ModernBenchmarkTests(unittest.TestCase):
                    "replacement_uses": n * 2, "active_updates": n, "guest_clock": 100 + (n * 3) // 2,
                    "gameplay": 1, "world_draws": n, "visibility_cap_hits": 0,
                    "resident_dds": 5, "consumed_hashes": 3,
-                   "guest_clock_rate_hz": 62500000} for n in range(201)]
+                   "guest_clock_rate_hz": 62500000, "mission_one": int(n > 10)} for n in range(201)]
         render, _ = modern_benchmark.describe_frames(frames)
         self.assertEqual(render["simulation_timing"], "measured")
         self.assertEqual(render["guest_clock_ticks_per_second"], 30)
@@ -139,6 +140,7 @@ class ModernBenchmarkTests(unittest.TestCase):
         self.assertEqual(render["active_guest_updates_per_second"], 20)
         self.assertEqual(render["presentation_fps"], 20)
         self.assertEqual(render["distinct_replacement_hashes_used_this_launch"], 3)
+        self.assertEqual(render["mission_one_present_percent"], 94.53)
         frames[80]["guest_clock"] = 0
         self.assertNotEqual(modern_benchmark.describe_frames(frames)[0]["simulation_timing"], "measured")
         self.assertNotEqual(modern_benchmark.describe_frames(frames[:50])[0]["simulation_timing"], "measured")
