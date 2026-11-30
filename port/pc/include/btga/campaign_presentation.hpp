@@ -11,6 +11,7 @@ struct GuestTiming {
     std::uint64_t updates = 0;
     std::uint64_t active_updates = 0;
     std::uint32_t game_clock_ticks = 0;
+    std::uint64_t guest_clock_rate_hz = 0;
     std::uint64_t world_draws = 0;
     std::uint64_t visibility_cap_hits = 0;
     bool active = false;

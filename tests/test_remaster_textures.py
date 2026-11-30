@@ -117,6 +117,85 @@ class RemasterTexturesTests(unittest.TestCase):
         counts = remaster.generate([self.capture], None, self.pack, "remastered", sheet=False)
         self.assertEqual((counts["possible_animation"], counts["enhanced_hashes"]), (2, 0))
 
+    def test_usage_ranks_world_and_protects_screen_sharing(self):
+        world, screen, ambiguous = (f"{i:016x}" for i in (1, 2, 3))
+        self.capture_rgba16(world, periodic=False)
+        self.capture_rgba16(screen)
+        self.capture_rgba16(ambiguous, periodic=False, bias=2)
+        metadata = self.capture / f"{world}.v5.tile.json"
+        data = json.loads(metadata.read_text())
+        data["tile"].update(masks=4, cms=0)
+        metadata.write_text(json.dumps(data))
+        usage = self.base / "usage.json"
+        usage.write_text(json.dumps({"version": 1, "textures": {
+            world: {"opaque_world": 70}, screen: {"opaque_world": 20, "screen": 1},
+            ambiguous: {"opaque_world": 12},
+        }}))
+        first = remaster.generate([self.capture], None, self.pack, "remastered", sheet=False,
+                                  usage_paths=[usage])
+        self.assertEqual((first["enhanced_hashes"], first["enhanced_draw_references"]), (1, 70))
+        report = json.loads((self.pack / "transformations.json").read_text())
+        self.assertEqual(report["textures"][world]["confidence"], "medium")
+        self.assertEqual(report["textures"][screen]["category"], "screen-or-shared")
+        self.assertEqual(list(report["textures"])[0], world)
+        enhanced = remaster.generate([self.capture], None, self.pack, "enhanced", sheet=False,
+                                     usage_paths=[usage])
+        self.assertEqual(enhanced["enhanced_hashes"], 2)
+        original = remaster.generate([self.capture], None, self.pack, "original", sheet=False,
+                                     usage_paths=[usage])
+        self.assertEqual(original["enhanced_hashes"], 0)
+
+    def test_quantized_provenance_requires_unique_match(self):
+        key = "0000000000000001"
+        self.capture_rgba16(key, periodic=False)
+        world = self.base / "world-textures"
+        world.mkdir()
+        image = remaster.discover([self.capture], None)[0][key].image
+        shifted = image.convert("RGB").point(lambda n: (n & 248) | ((n + 1) & 7))
+        shifted.putalpha(255)
+        shifted.save(world / "texture_1_frame_0.png")
+        tile = remaster.discover([self.capture], self.base)[0][key]
+        self.assertEqual(tile.metadata["match"], "rgba5551")
+        shifted.save(world / "texture_2_frame_0.png")
+        tile = remaster.discover([self.capture], self.base)[0][key]
+        self.assertFalse(tile.provenance)
+
+    def test_advanced_fallback_reuses_deterministic_cache(self):
+        key = "0000000000000001"
+        self.capture_rgba16(key)
+        baseline = remaster.generate([self.capture], None, self.pack, "enhanced", sheet=False)
+        self.assertEqual(baseline["generated"], 1)
+        fallback = remaster.generate([self.capture], None, self.pack, "enhanced", sheet=False,
+                                     neural_directory=self.base / "missing")
+        self.assertEqual((fallback["enhanced_hashes"], fallback["generated"], fallback["reused"]), (1, 0, 1))
+        report = json.loads((self.pack / "transformations.json").read_text())
+        self.assertIn("Missing or unverified", report["warnings"][0])
+        self.assertEqual(report["textures"][key]["reconstruction"], "local")
+
+    def test_reviewed_soft_mask_only_softens_the_edge(self):
+        key = "0000000000000001"
+        self.capture_rgba16(key, transparent=True, periodic=False)
+        tile = remaster.discover([self.capture], None)[0][key]
+        image = remaster.enhance(tile, 2, "soft-mask")
+        line = list(image.getchannel("A").crop((0, 16, 32, 17)).tobytes())
+        self.assertEqual(line[:15], [255] * 15)
+        self.assertEqual(line[17:], [0] * 15)
+        self.assertTrue(240 > line[15] > line[16] > 15)
+
+    def test_mirror_sampling_preserves_boundary_and_supports_corroborated_tiles(self):
+        image = Image.frombytes("L", (3, 2), bytes((1, 2, 3, 4, 5, 6))).convert("RGBA")
+        mirrored = remaster.padded(image, (False, False), 2, (True, True)).getchannel("R")
+        self.assertEqual(list(mirrored.crop((0, 2, 7, 3)).tobytes()), [2, 1, 1, 2, 3, 3, 2])
+        self.assertEqual(list(mirrored.crop((2, 0, 3, 6)).tobytes()), [4, 1, 1, 4, 4, 1])
+        key = "0000000000000001"
+        self.capture_rgba16(key)
+        metadata = self.capture / f"{key}.v5.tile.json"
+        data = json.loads(metadata.read_text())
+        data["tile"]["cmt"] = 1
+        metadata.write_text(json.dumps(data))
+        counts = remaster.generate([self.capture], None, self.pack, "remastered", sheet=False)
+        self.assertEqual(counts["enhanced_hashes"], 1)
+
     def test_sampler_padding_wraps_opposite_edges_and_clamps_other_axis(self):
         image = Image.new("RGBA", (3, 2))
         image.putdata([(1, 0, 0, 255), (2, 0, 0, 255), (3, 0, 0, 255),

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <iostream>
 #include <future>
+#include <iomanip>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -174,6 +176,8 @@ void configure_presentation(RT64::UserConfiguration& config, const btga::PcSetti
     config.threePointFiltering = settings.three_point_filtering;
     config.presentationColorGrade = settings.color_grade;
     config.presentationTonality = settings.tonality;
+    config.worldAtmosphere = settings.world_atmosphere;
+    config.worldSurfaceShading = settings.world_surface_shading;
     config.refreshRate = settings.frame_limit > 0 ? Config::RefreshRate::Manual : Config::RefreshRate::Original;
     config.refreshRateTarget = settings.frame_limit > 0 ? settings.frame_limit : 60;
 }
@@ -433,7 +437,7 @@ public:
                     }
                     frame_trace_ << "time_us,output_w,output_h,source_w,source_h,input_hz,target_hz,"
                                     "msaa,extra,submitted,vi,game_updates,replacement_uses,active_updates,"
-                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes\n";
+                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes,guest_clock_rate_hz\n";
                     frame_trace_.flush();
                     configuration.frameCallback = [this](const auto& sample) { record_frame(sample); };
                 } else {
@@ -472,6 +476,18 @@ public:
                 if (!error) texture_capture_path_ = path;
                 else std::cerr << "BTGA_VIDEO private texture capture directory could not be created\n";
             }
+            if (const char* usage = std::getenv("BTGA_TEXTURE_USAGE_PATH"); usage && *usage) {
+                texture_usage_path_ = std::filesystem::path{usage};
+                app_->state->textureUseCallback = [this](std::uint64_t hash, RT64::State::TextureUse kind) {
+                    auto it = texture_usage_.find(hash);
+                    if (it == texture_usage_.end()) {
+                        if (texture_usage_.size() >= 8192) return;
+                        it = texture_usage_.try_emplace(hash).first;
+                    }
+                    ++it->second[static_cast<std::size_t>(kind)];
+                    texture_usage_dirty_ = true;
+                };
+            }
             reload_texture_packs();
             app_->customOverlayCallback = [this]() { draw_settings_overlay(); };
             active_context.store(this, std::memory_order_release);
@@ -498,6 +514,9 @@ public:
     void enable_instant_present() override {}
     void send_dl(const OSTask* task) override {
         if (!app_) return;
+        const auto timing = btga::guest_timing();
+        app_->state->campaignWorldPresentation = timing.active &&
+            std::chrono::steady_clock::now() - timing.observed < std::chrono::milliseconds(250);
         app_->state->rsp->reset();
         app_->interpreter->loadUCodeGBI(task->t.ucode & 0x3FFFFFFU,
                                        task->t.ucode_data & 0x3FFFFFFU, true);
@@ -514,6 +533,7 @@ public:
         // been initialized yet, so interpreting that address would dereference
         // uninitialized emulated memory.
         if (btga::preboot_online_waiting()) return;
+        app_->state->campaignWorldPresentation = false;
         app_->processDisplayLists(app_->core.RDRAM, address, 0, true);
     }
     void update_screen() override {
@@ -526,6 +546,10 @@ public:
             std::cerr << (dump.empty() ? "BTGA_VIDEO texture capture stopped\n" :
                                         "BTGA_VIDEO texture capture started\n");
         }
+        if (texture_usage_dirty_ && std::chrono::steady_clock::now() >= texture_usage_checkpoint_) {
+            save_texture_usage();
+            texture_usage_checkpoint_ = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        }
         app_->updateScreen();
         if (apply_render_requested_.exchange(false, std::memory_order_acq_rel)) {
             apply_render_settings();
@@ -534,6 +558,7 @@ public:
     void shutdown() override {
         if (!app_) return;
         const bool trace = environment_flag_enabled("BTGA_SHUTDOWN_TRACE");
+        save_texture_usage();
         if (trace) std::cerr << "BTGA_SHUTDOWN renderer_begin\n";
         app_->end();
         if (trace) std::cerr << "BTGA_SHUTDOWN renderer_end\n";
@@ -565,16 +590,46 @@ public:
                 std::cerr << "BTGA_VIDEO benchmark armed for active gameplay\n";
                 return true;
             case BenchmarkPhase::Armed:
+                if (trace_duration_.count() > 0) return true;
                 if (!trace_phase_.compare_exchange_weak(phase, BenchmarkPhase::Idle)) break;
                 std::cerr << "BTGA_VIDEO benchmark cancelled before gameplay\n";
                 return true;
             case BenchmarkPhase::Running:
+                if (trace_duration_.count() > 0) return true;
                 if (!trace_phase_.compare_exchange_weak(phase, BenchmarkPhase::Finished)) break;
                 std::cerr << "BTGA_VIDEO benchmark stopped manually\n";
                 return true;
             case BenchmarkPhase::Finished:
                 return true;
             }
+        }
+    }
+
+    void save_texture_usage() {
+        if (!texture_usage_dirty_) return;
+        auto temporary = texture_usage_path_;
+        temporary += ".tmp";
+        std::error_code error;
+        if (texture_usage_path_.has_parent_path()) {
+            std::filesystem::create_directories(texture_usage_path_.parent_path(), error);
+        }
+        std::ofstream output(temporary, std::ios::trunc);
+        output << "{\"version\":1,\"textures\":{";
+        bool first = true;
+        for (const auto& [hash, counts] : texture_usage_) {
+            if (!first) output << ',';
+            first = false;
+            output << "\n\"" << std::hex << std::setw(16) << std::setfill('0') << hash << std::dec
+                   << "\":{\"opaque_world\":" << counts[0] << ",\"other_world\":" << counts[1]
+                   << ",\"screen\":" << counts[2] << '}';
+        }
+        output << "\n}}\n";
+        output.close();
+        if (output) std::filesystem::rename(temporary, texture_usage_path_, error);
+        if (!output || error) {
+            std::cerr << "BTGA_VIDEO private texture usage could not be saved\n";
+        } else {
+            texture_usage_dirty_ = false;
         }
     }
 
@@ -2110,7 +2165,8 @@ private:
                   << " vsync=" << settings.vsync << " grade=" << settings.color_grade
                   << " filter=" << static_cast<int>(settings.presentation_filter)
                   << " three_point=" << settings.three_point_filtering
-                  << " tone=" << settings.tonality << " wide_world=" << settings.wide_world_visibility << '\n';
+                  << " tone=" << settings.tonality << " wide_world=" << settings.wide_world_visibility
+                  << " atmosphere=" << settings.world_atmosphere << " surface=" << settings.world_surface_shading << '\n';
     }
 
     void record_frame(const RT64::PresentQueue::FrameSample& sample) {
@@ -2141,7 +2197,8 @@ private:
                      << ',' << app_->textureCache->replacementUses.load(std::memory_order_relaxed)
                      << ',' << timing.active_updates << ',' << timing.game_clock_ticks << ',' << gameplay
                      << ',' << timing.world_draws << ',' << timing.visibility_cap_hits
-                     << ',' << trace_texture_counts_.first << ',' << trace_texture_counts_.second << '\n';
+                     << ',' << trace_texture_counts_.first << ',' << trace_texture_counts_.second
+                     << ',' << timing.guest_clock_rate_hz << '\n';
         trace_dirty_ = true;
         if (++trace_rows_ % 60 == 0) frame_trace_.flush();
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(time - trace_start_);
@@ -2153,7 +2210,9 @@ private:
             }
         } else if (elapsed.count() >= trace_last_progress_ + 5) {
             trace_last_progress_ = elapsed.count();
-            std::cerr << "BTGA_VIDEO benchmark active " << trace_last_progress_ << " s\n";
+            std::cerr << "BTGA_VIDEO benchmark active " << trace_last_progress_;
+            if (trace_duration_.count() > 0) std::cerr << '/' << trace_duration_.count();
+            std::cerr << " s\n";
         }
     }
 
@@ -2250,6 +2309,8 @@ private:
                     ImGui::Checkbox("Original three-point texture filtering", &draft_settings_.three_point_filtering);
                     ImGui::SliderFloat("Color grade", &draft_settings_.color_grade, 0.0F, 1.0F, "%.2f");
                     ImGui::SliderFloat("Tonal shading", &draft_settings_.tonality, 0.0F, 1.0F, "%.2f");
+                    ImGui::SliderFloat("Campaign aerial haze", &draft_settings_.world_atmosphere, 0.0F, 1.0F, "%.2f");
+                    ImGui::SliderFloat("Campaign surface contrast", &draft_settings_.world_surface_shading, 0.0F, 1.0F, "%.2f");
                     ImGui::Checkbox("16:9 campaign world visibility", &draft_settings_.wide_world_visibility);
                     int aa = draft_settings_.antialiasing == 8 ? 3 : draft_settings_.antialiasing / 2;
                     if (ImGui::Combo("Antialiasing", &aa, "Off\0MSAA 2x\0MSAA 4x\0MSAA 8x\0")) {
@@ -2446,12 +2507,16 @@ private:
     bool frame_trace_enabled_ = false;
     std::atomic<BenchmarkPhase> trace_phase_{BenchmarkPhase::Idle};
     std::chrono::steady_clock::time_point trace_start_{};
-    std::chrono::seconds trace_duration_{0};
+    std::chrono::seconds trace_duration_{60};
     std::chrono::seconds::rep trace_last_progress_ = 0;
     std::pair<std::size_t, std::size_t> trace_texture_counts_{};
     unsigned trace_rows_ = 0;
     bool trace_dirty_ = false;
     std::filesystem::path texture_capture_path_;
+    std::filesystem::path texture_usage_path_;
+    std::unordered_map<std::uint64_t, std::array<std::uint64_t, 3>> texture_usage_;
+    std::chrono::steady_clock::time_point texture_usage_checkpoint_;
+    bool texture_usage_dirty_ = false;
     std::atomic_bool texture_capture_toggle_{false};
     std::unique_ptr<RT64::Application> app_;
     btga::PcSettings draft_settings_;

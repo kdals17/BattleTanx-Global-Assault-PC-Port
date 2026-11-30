@@ -969,6 +969,18 @@ int runtime_main(int argc, char** argv) {
         }
         settings_path = config_path / (*preset == btga::PresentationPreset::Performance
             ? "settings-remastered-performance.ini" : std::string{"settings-"} + preset_name + ".ini");
+        if (*preset == btga::PresentationPreset::Remastered || *preset == btga::PresentationPreset::Enhanced) {
+            const auto prior_path = settings_path;
+            settings_path = config_path / (std::string{"settings-mod013-"} + preset_name + ".ini");
+            if (!std::filesystem::exists(settings_path) && std::filesystem::exists(prior_path)) {
+                auto migrated = btga::PcSettings::load(prior_path);
+                btga::PcSettings defaults;
+                defaults.apply_presentation_preset(*preset);
+                migrated.world_atmosphere = defaults.world_atmosphere;
+                migrated.world_surface_shading = defaults.world_surface_shading;
+                migrated.save(settings_path);
+            }
+        }
         if (!std::filesystem::exists(settings_path)) {
             const auto modern_settings_path = config_path / "settings-modern.ini";
             pc_settings = btga::PcSettings::load(*preset != btga::PresentationPreset::Original &&
@@ -1375,17 +1387,21 @@ int runtime_main(int argc, char** argv) {
             gamepad = nullptr;
         }
     }
+    if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN controllers_closed\n";
     if (audio_device != 0) {
         SDL_CloseAudioDevice(audio_device);
         audio_device = 0;
     }
+    if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN audio_closed\n";
     if (window != nullptr) {
         SDL_DestroyWindow(window);
         window = nullptr;
     }
+    if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN window_destroyed\n";
     if (play || headless_online) {
         SDL_Quit();
     }
+    if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN sdl_quit\n";
 #endif
     if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN host_cleanup_complete\n";
     return 0;

@@ -1880,6 +1880,8 @@ int main() {
     settings.three_point_filtering = false;
     settings.color_grade = 0.75F;
     settings.tonality = 0.25F;
+    settings.world_atmosphere = 0.625F;
+    settings.world_surface_shading = 0.375F;
     settings.wide_world_visibility = true;
     settings.master_volume = 0.625F;
     settings.music_volume = 0.5F;
@@ -1909,6 +1911,7 @@ int main() {
     CHECK(loaded.presentation_filter == btga::PresentationFilter::Linear);
     CHECK(!loaded.three_point_filtering && loaded.color_grade == 0.75F);
     CHECK(loaded.tonality == 0.25F && loaded.wide_world_visibility);
+    CHECK(loaded.world_atmosphere == 0.625F && loaded.world_surface_shading == 0.375F);
     CHECK(loaded.master_volume == 0.625F);
     CHECK(loaded.music_volume == 0.5F);
     CHECK(loaded.effects_volume == 0.75F);
@@ -1935,6 +1938,8 @@ int main() {
                   << "video.window_width=20\n"
                   << "video.render_scale=nan\n"
                   << "video.antialiasing=3\n"
+                  << "video.world_atmosphere=-3\n"
+                  << "video.world_surface_shading=2\n"
                   << "audio.master_volume=9\n"
                   << "audio.music_volume=inf\n"
                   << "accessibility.screen_shake=-3\n"
@@ -1947,6 +1952,7 @@ int main() {
     CHECK(validated.mouse_turret_sensitivity == 4.0F);
     CHECK(validated.render_scale == 2.0F);
     CHECK(validated.antialiasing == 0);
+    CHECK(validated.world_atmosphere == 0.0F && validated.world_surface_shading == 1.0F);
     CHECK(validated.master_volume == 1.0F);
     CHECK(validated.music_volume == 0.5F);
     CHECK(validated.screen_shake_intensity == 0.0F);

@@ -130,10 +130,12 @@ class ModernBenchmarkTests(unittest.TestCase):
                    "msaa": 2, "extra": 0, "submitted": 1, "vi": n * 3, "game_updates": n,
                    "replacement_uses": n * 2, "active_updates": n, "guest_clock": 100 + (n * 3) // 2,
                    "gameplay": 1, "world_draws": n, "visibility_cap_hits": 0,
-                   "resident_dds": 5, "consumed_hashes": 3} for n in range(201)]
+                   "resident_dds": 5, "consumed_hashes": 3,
+                   "guest_clock_rate_hz": 62500000} for n in range(201)]
         render, _ = modern_benchmark.describe_frames(frames)
         self.assertEqual(render["simulation_timing"], "measured")
         self.assertEqual(render["guest_clock_ticks_per_second"], 30)
+        self.assertEqual(render["expected_guest_clock_ticks_per_second"], 22.5)
         self.assertEqual(render["active_guest_updates_per_second"], 20)
         self.assertEqual(render["presentation_fps"], 20)
         self.assertEqual(render["distinct_replacement_hashes_used_this_launch"], 3)

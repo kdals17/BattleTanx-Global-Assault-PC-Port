@@ -15,6 +15,7 @@ constexpr std::size_t players = 0x2194A5;
 constexpr std::size_t first_view = 0x2194B4;
 constexpr std::size_t camera_mode = 0x117EB4;
 constexpr std::size_t game_clock = 0x21945C;
+constexpr std::size_t guest_os_clock_rate = 0x126E50;
 constexpr std::size_t update_mode = 0x2195CC;
 constexpr std::size_t game_mode = 0x2195DC;
 constexpr std::size_t visibility_columns = 0x237180;
@@ -48,6 +49,8 @@ void observe_guest_update(std::span<const std::uint8_t> rdram) {
     timing.active = active_gameplay(rdram);
     if (timing.active) ++timing.active_updates;
     timing.game_clock_ticks = load_word(rdram, game_clock);
+    timing.guest_clock_rate_hz = (std::uint64_t{load_word(rdram, guest_os_clock_rate)} << 32) |
+                                 load_word(rdram, guest_os_clock_rate + 4);
     timing.observed = std::chrono::steady_clock::now();
 }
 

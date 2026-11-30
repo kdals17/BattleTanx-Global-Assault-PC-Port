@@ -34,12 +34,13 @@ int main() {
     put(0x2195DC, 1);
     put(0x2195CC, 3);
     put(0x21945C, 700);
+    put(0x126E54, 62500000);
     memory[0x2194A4 ^ 3] = 1;
     memory[0x2194A5 ^ 3] = 1;
     btga::observe_guest_update(memory);
     auto sample = btga::guest_timing();
     require(sample.active && sample.active_updates == before.active_updates + 1 &&
-            sample.game_clock_ticks == 700, "single-player gameplay timing unavailable");
+            sample.game_clock_ticks == 700 && sample.guest_clock_rate_hz == 62500000, "single-player gameplay timing unavailable");
 
     constexpr std::size_t axes = 0x2194B4 + 0x10;
     put(axes, std::bit_cast<std::uint32_t>(2.0F));
@@ -94,11 +95,18 @@ int main() {
             settings.render_scale == 6.0F && settings.tonality > 0 &&
             !settings.mod_extended_visibility, "wrong faithful presentation defaults");
     const float default_tone = settings.tonality;
+    const float default_atmosphere = settings.world_atmosphere;
+    const float default_shading = settings.world_surface_shading;
+    require(default_atmosphere > 0 && default_shading > 0, "missing remastered world effects");
     settings.apply_presentation_preset(*btga::presentation_preset("enhanced"));
-    require(settings.tonality > default_tone, "enhanced settings are not visible");
+    require(settings.tonality > default_tone && settings.world_atmosphere > default_atmosphere &&
+            settings.world_surface_shading > default_shading, "enhanced settings are not visible");
     settings.render_scale = 9.0F;
     settings.validate();
     require(settings.render_scale == 9.0F, "4K internal target rejected");
+    settings.apply_presentation_preset(*btga::presentation_preset("performance"));
+    require(settings.world_atmosphere == 0 && settings.world_surface_shading == 0,
+            "performance preset enables world effects");
     settings.apply_presentation_preset(*btga::presentation_preset("original"));
     require(!settings.wide_world_visibility && settings.tonality == 0 && !settings.texture_packs_enabled &&
             settings.frame_limit == 0, "original fallback enabled remaster enhancements");

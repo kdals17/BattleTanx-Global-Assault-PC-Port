@@ -122,6 +122,8 @@ if ($LASTEXITCODE -ne 0) {
         "Applying the BattleTanx presentation patch"
 }
 Apply-CheckedPatch $rt64 $remasterPatch "Applying the BattleTanx remaster patch"
+Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-advanced-visuals.patch") `
+    "Applying the BattleTanx advanced visuals patch"
 
 $recompBuild = Join-Path $n64Recomp "build"
 Invoke-Checked $cmake @(

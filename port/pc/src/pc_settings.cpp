@@ -147,6 +147,8 @@ void apply_key(PcSettings& settings, std::string_view key, std::string_view valu
     else if (key == "video.three_point_filtering") parse_bool(value, settings.three_point_filtering);
     else if (key == "video.color_grade") parse_number(value, settings.color_grade);
     else if (key == "video.tonality") parse_number(value, settings.tonality);
+    else if (key == "video.world_atmosphere") parse_number(value, settings.world_atmosphere);
+    else if (key == "video.world_surface_shading") parse_number(value, settings.world_surface_shading);
     else if (key == "video.wide_world_visibility") parse_bool(value, settings.wide_world_visibility);
     else if (key == "audio.master_volume") parse_number(value, settings.master_volume);
     else if (key == "audio.music_volume") parse_number(value, settings.music_volume);
@@ -266,6 +268,8 @@ void PcSettings::apply_presentation_preset(PresentationPreset preset) {
     three_point_filtering = original;
     color_grade = original ? 0.0F : (legacy_modern ? 0.65F : 0.25F);
     tonality = original || legacy_modern ? 0.0F : (enhanced ? 0.65F : 0.4F);
+    world_atmosphere = (original || legacy_modern || performance) ? 0.0F : (enhanced ? 0.8F : 0.55F);
+    world_surface_shading = (original || legacy_modern || performance) ? 0.0F : (enhanced ? 0.75F : 0.55F);
     wide_world_visibility = !original && !legacy_modern;
     texture_packs_enabled = !original;
     mod_extended_visibility = false;
@@ -312,6 +316,8 @@ void PcSettings::save(const std::filesystem::path& path) const {
     stream << "video.three_point_filtering=" << clean.three_point_filtering << '\n';
     stream << "video.color_grade=" << clean.color_grade << '\n';
     stream << "video.tonality=" << clean.tonality << '\n';
+    stream << "video.world_atmosphere=" << clean.world_atmosphere << '\n';
+    stream << "video.world_surface_shading=" << clean.world_surface_shading << '\n';
     stream << "video.wide_world_visibility=" << clean.wide_world_visibility << '\n';
     stream << "audio.master_volume=" << clean.master_volume << '\n';
     stream << "audio.music_volume=" << clean.music_volume << '\n';
@@ -419,6 +425,9 @@ void PcSettings::validate() {
     color_grade = std::clamp(color_grade, 0.0F, 1.0F);
     if (!std::isfinite(tonality)) tonality = fallback.tonality;
     tonality = std::clamp(tonality, 0.0F, 1.0F);
+    world_atmosphere = std::isfinite(world_atmosphere) ? std::clamp(world_atmosphere, 0.0F, 1.0F) : 0.0F;
+    world_surface_shading = std::isfinite(world_surface_shading)
+        ? std::clamp(world_surface_shading, 0.0F, 1.0F) : 0.0F;
     frame_limit = std::clamp(frame_limit, 0, 1000);
     if (frame_limit != 0) frame_limit = std::max(frame_limit, 20);
     if (antialiasing != 0 && antialiasing != 2 && antialiasing != 4 && antialiasing != 8) {

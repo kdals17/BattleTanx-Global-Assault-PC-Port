@@ -85,7 +85,10 @@ def rows(path, columns):
         reader = csv.DictReader(stream)
         campaign_columns = ("active_updates", "guest_clock", "gameplay", "world_draws",
                             "visibility_cap_hits", "resident_dds", "consumed_hashes")
-        extension = campaign_columns if set(campaign_columns) <= set(reader.fieldnames or ()) else ()
+        fields = set(reader.fieldnames or ())
+        extension = campaign_columns if set(campaign_columns) <= fields else ()
+        if "guest_clock_rate_hz" in fields:
+            extension += ("guest_clock_rate_hz",)
         for row in reader:
             try:
                 parsed.append({key: int(row[key]) for key in (*columns, *extension)})
@@ -140,6 +143,13 @@ def describe_frames(frames):
             "peak_resident_replacement_files": max(f["resident_dds"] for f in visible),
             "distinct_replacement_hashes_used_this_launch": max(f["consumed_hashes"] for f in visible),
         })
+        divisors = {f.get("guest_clock_rate_hz") for f in visible if f.get("guest_clock_rate_hz")}
+        if len(divisors) == 1:
+            divisor = divisors.pop()
+            # N64ModernRuntime pinned timer.cpp uses 46,875 counts/ms.
+            summary["guest_clock_conversion_rate_hz"] = divisor
+            summary["runtime_os_counter_rate_hz"] = 46875000
+            summary["expected_guest_clock_ticks_per_second"] = round(30 * 46875000 / divisor, 2)
         if active_ms >= max(5000, 900 * elapsed) and active_updates > 0 and 0 < clock_delta <= 120 * elapsed:
             summary["simulation_timing"] = "measured"
             summary["active_guest_updates_per_second"] = round(1000 * active_updates / active_ms, 2)
@@ -190,7 +200,7 @@ def describe_log(path):
                         pass
                 elif match := re.fullmatch(r"BTGA_VIDEO settings (scale=[0-9.]+ aspect=[0-9a-z_:]+ target=\d+ "
                                            r"requested_msaa=\d+ vsync=[01] grade=[0-9.]+ filter=[0-2] three_point=[01]"
-                                           r"(?: tone=[0-9.]+ wide_world=[01])?)\s*", line):
+                                           r"(?: tone=[0-9.]+ wide_world=[01])?(?: atmosphere=[0-9.]+ surface=[0-9.]+)?)\s*", line):
                     settings.append(dict(kv.split("=") for kv in match[1].split()))
                 elif match := re.fullmatch(r"BTGA_VIDEO texture_packs_loaded=(\d+)\s*", line):
                     counts["last_reported_pack_count"] = int(match[1])
@@ -208,7 +218,7 @@ def describe_log(path):
                 elif re.match(r"^(RT64 renderer setup failed|Failed to create swap chain|Vulkan error:)", line):
                     counts["renderer_errors"] += 1
                 elif match := re.fullmatch(r"BTGA_SHUTDOWN (window_close|renderer_begin|renderer_end|"
-                                           r"runtime_returned|host_cleanup_complete)\s*", line):
+                                           r"runtime_returned|controllers_closed|audio_closed|window_destroyed|sdl_quit|host_cleanup_complete)\s*", line):
                     counts[f"shutdown_{match[1]}"] += 1
     return settings, sorted(sampled_components), dict(counts), stopped
 
@@ -224,8 +234,12 @@ def pack_counts():
         if report["database_sha256"] != hashlib.sha256(database).hexdigest():
             return {}
         counts = report["counts"]
-        return {key: counts[key] for key in ("source_hashes", "enhanced_hashes", "unique_dds", "original_fallbacks")
-                if key in counts and type(counts[key]) is int and 0 <= counts[key] <= 8192}
+        limits = dict.fromkeys(("source_hashes", "enhanced_hashes", "unique_dds", "original_fallbacks",
+                                "neural_cache_hits", "neural_inferences", "neural_fallbacks"), 8192)
+        limits["pack_bytes"] = 192 * 1024 * 1024
+        limits["observed_draw_references"] = limits["enhanced_draw_references"] = 2**63 - 1
+        return {key: counts[key] for key, limit in limits.items()
+                if key in counts and type(counts[key]) is int and 0 <= counts[key] <= limit}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
@@ -248,13 +262,13 @@ def bundle(directory, preset, vehicle, status):
     target = requested if 0 < requested <= 3600 else 60
     sufficient = bool(bounds and render["duration_seconds"] >= .95 * target and
                       render.get("active_gameplay_percent", 0) >= 90 and stopped)
-    summary = {"format": "BTGA benchmark 2", "preset": preset, "requested_vehicle": vehicle,
+    summary = {"format": "BTGA benchmark 3", "preset": preset, "requested_vehicle": vehicle,
                "process_exit_status": status, "capture_stop": stopped, "capture_target_seconds": requested,
                "sustained_gameplay_interval": sufficient,
                "render": render, "utilization": utilization,
                "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    lines = [f"MOD-012 · {preset} · process exit {status}"]
+    lines = [f"MOD-013 · {preset} · process exit {status}"]
     if bounds:
         mode = render["presented_textures"][0]
         source, output = ("×".join(map(str, mode[key])) for key in ("source", "output"))
@@ -271,6 +285,9 @@ def bundle(directory, preset, vehicle, status):
         if render["simulation_timing"] == "measured":
             lines.append(f"{render['active_guest_updates_per_second']} gameplay updates/s · "
                          f"{render['guest_clock_ticks_per_second']} guest clock ticks/s")
+            if "expected_guest_clock_ticks_per_second" in render:
+                lines.append(f"Guest conversion {render['guest_clock_conversion_rate_hz']} Hz · "
+                             f"expected retail clock {render['expected_guest_clock_ticks_per_second']} units/s")
         else:
             lines.append("Simulation timing unavailable for this capture.")
         if not sufficient:

@@ -78,7 +78,7 @@ struct ControllerBindings {
 };
 
 struct PcSettings {
-    static constexpr int current_version = 12;
+    static constexpr int current_version = 13;
     static constexpr std::size_t recent_rom_capacity = 5;
 
     int version = current_version;
@@ -94,6 +94,8 @@ struct PcSettings {
     bool three_point_filtering = true;
     float color_grade = 0.0F;
     float tonality = 0.0F;
+    float world_atmosphere = 0.0F;
+    float world_surface_shading = 0.0F;
     bool wide_world_visibility = false;
     float master_volume = 1.0F;
     float music_volume = 1.0F;

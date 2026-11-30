@@ -33,7 +33,7 @@ elif ! git -C "$nfd" apply --reverse --check "$patch" 2>/dev/null; then
     exit 1
 fi
 
-for name in custom-overlay modern-presentation remaster; do
+for name in custom-overlay modern-presentation remaster advanced-visuals; do
     patch="$root/port/pc/recomp/patches/rt64-$name.patch"
     # The remaster patch extends several hunks of the earlier presentation patch.
     if [[ "$name" == modern-presentation ]] &&

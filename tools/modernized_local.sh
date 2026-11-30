@@ -11,16 +11,25 @@ rom_path="${BTGA_ROM:-$HOME/Downloads/BattleTanx - Global Assault (USA).z64}"
 mapping_path="${BTGA_CONTROLLER_MAPPING_FILE:-$project_root/evaluation/wootbeer/BattleTanxGARecompiled-0.1.13-linux-x86_64/assets/gamecontrollerdb.txt}"
 blender_command=(flatpak run org.blender.Blender)
 alpha_private="$private_root/MOD-011"
-remaster_private="$private_root/MOD-012"
+prior_private="$private_root/MOD-012"
+remaster_private="$private_root/MOD-013"
+
+pack_profile() {
+    if [[ "$1" == enhanced && -n "${BTGA_REALESRGAN_ROOT:-}" ]]; then
+        printf enhanced-ai
+    else
+        printf '%s' "$1"
+    fi
+}
 
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-012-faithful-remaster ]]; then
-            printf 'Switch to feature/mod-012-faithful-remaster before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-013-advanced-visual-fidelity ]]; then
+            printf 'Switch to feature/mod-013-advanced-visual-fidelity before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-012-faithful-remaster
+        git fetch origin feature/mod-013-advanced-visual-fidelity
         git merge --ff-only FETCH_HEAD
         ;;
     play-remastered|play-modern)
@@ -35,14 +44,19 @@ case "${1:-}" in
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
         mkdir -p "$diagnostics_root"
-        run="$(mktemp -d "$diagnostics_root/MOD-012-$preset.XXXXXX")"
+        run="$(mktemp -d "$diagnostics_root/MOD-013-$preset.XXXXXX")"
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
             BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
-            BTGA_MODEL_CAPTURE_PATH BTGA_GDB_LAUNCH
+            BTGA_MODEL_CAPTURE_PATH
         export BTGA_PRESENTATION_PRESET="$preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
         export BTGA_PRIVATE_TEXTURE_DUMP="$remaster_private/texture-captures/${run##*/}"
+        export BTGA_TEXTURE_USAGE_PATH="$remaster_private/texture-usage/${run##*/}.json"
         export BTGA_BENCHMARK_SECONDS="${BTGA_BENCHMARK_SECONDS:-60}"
+        if [[ ! "$BTGA_BENCHMARK_SECONDS" =~ ^(0|[1-9][0-9]{0,3})$ ]] || (( BTGA_BENCHMARK_SECONDS > 3600 )); then
+            printf 'BTGA_BENCHMARK_SECONDS must be between 0 and 3600.\n' >&2
+            exit 2
+        fi
         export BTGA_SHUTDOWN_TRACE=1
         export BTGA_ALLOW_BUILTIN_MAPPING=1
         export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:+$MANGOHUD_CONFIG,}fps_limit=0,permit_upload=0"
@@ -51,14 +65,24 @@ case "${1:-}" in
         if [[ "$quality" == original ]]; then
             unset BTGA_TEXTURE_PACK BTGA_REMASTER_MANIFEST
         elif [[ -z "${BTGA_TEXTURE_PACK:-}" ]]; then
-            if [[ -f "$remaster_private/packs/$quality/rt64.json" ]]; then
-                export BTGA_TEXTURE_PACK="$remaster_private/packs/$quality"
-                export BTGA_REMASTER_MANIFEST="$remaster_private/reviews/$quality/transformations.json"
+            profile="$(pack_profile "$quality")"
+            if [[ -f "$remaster_private/packs/$profile/rt64.json" ]]; then
+                export BTGA_TEXTURE_PACK="$remaster_private/packs/$profile"
+                export BTGA_REMASTER_MANIFEST="$remaster_private/reviews/$profile/transformations.json"
+            elif [[ -f "$prior_private/packs/$quality/rt64.json" ]]; then
+                export BTGA_TEXTURE_PACK="$prior_private/packs/$quality"
+                export BTGA_REMASTER_MANIFEST="$prior_private/reviews/$quality/transformations.json"
+                printf 'Using the existing MOD-012 %s pack.\n' "$quality"
             else
                 printf 'Using original textures. Prepare the %s pack with remaster-textures first.\n' "$quality"
             fi
         fi
         printf 'Choose Campaign and start mission one. Press F9 once to arm the benchmark.\n'
+        if [[ "$BTGA_BENCHMARK_SECONDS" == 0 ]]; then
+            printf 'Manual mode. Press F9 again to finish the capture.\n'
+        else
+            printf 'Fixed duration is %s seconds. Keep playing until the terminal reports automatic completion.\n' "$BTGA_BENCHMARK_SECONDS"
+        fi
         printf 'F8 toggles optional private texture capture. Session folder: %s\n' "$run"
         exec python3 tools/modern_benchmark.py "$run" "$preset" original \
             bash "$repo_root/tools/modernized_local.sh" play
@@ -74,36 +98,47 @@ case "${1:-}" in
             *) printf 'Expected balanced, remastered or enhanced.\n' >&2; exit 2 ;;
         esac
         capture_roots=("$alpha_private/texture-capture")
-        for capture in "$remaster_private/texture-captures/"*/; do
+        for capture in "$prior_private/texture-captures/"*/ "$remaster_private/texture-captures/"*/; do
             if [[ -d "$capture" ]]; then capture_roots+=("$capture"); fi
         done
         options=()
+        for usage in "$remaster_private/texture-usage/"*.json; do
+            if [[ -f "$usage" ]]; then options+=(--usage "$usage"); fi
+        done
         if [[ -f "$remaster_private/texture-overrides.json" ]]; then
             options+=(--overrides "$remaster_private/texture-overrides.json")
+        elif [[ -f "$prior_private/texture-overrides.json" ]]; then
+            options+=(--overrides "$prior_private/texture-overrides.json")
         fi
-        output="$remaster_private/packs/$quality"
-        report="$remaster_private/reviews/$quality"
+        if [[ "$quality" == enhanced && -n "${BTGA_REALESRGAN_ROOT:-}" ]]; then
+            options+=(--neural-directory "$BTGA_REALESRGAN_ROOT")
+        fi
+        profile="$(pack_profile "$quality")"
+        output="$remaster_private/packs/$profile"
+        report="$remaster_private/reviews/$profile"
         python3 tools/remaster_textures.py build "$output" "${capture_roots[@]}" --profile "$quality" \
             --extracted "$private_root/extracted" --report-dir "$report" "${options[@]}"
         python3 tools/remaster_textures.py validate "$output"
         printf 'Private preview %s/review.html\n' "$report"
         ;;
     archive-remaster)
-        directory="$archive_root/12-technical-research/MOD-012"
+        directory="$archive_root/12-technical-research/MOD-013"
         if [[ -e "$directory" ]]; then
             printf 'Versioned artwork archive already exists: %s\n' "$directory"
             exit 0
         fi
         mkdir -p "$(dirname "$directory")"
         stage="$(mktemp -d "${directory}.XXXXXX")"
-        mkdir "$stage/scout-v1" "$stage/tools"
-        cp assets/demo/scout-01.{glb,png,json} "$stage/scout-v1/"
-        cp -R assets/demo/scout-v2 assets/modernized "$stage/"
-        cp tools/create_demo_tank.py tools/create_scout_v2.py tools/create_cinder.py \
+        git archive HEAD -- COPYING PROJECT_HANDOFF.md docs/MOD-013-ADVANCED-VISUALS.md \
+            docs/MODERNIZATION-TOOLKIT.md docs/MOD-002-MODEL-PIPELINE.md port/pc/README.md \
+            assets/demo/scout-01.{glb,png,json} assets/demo/scout-v2 assets/modernized \
+            tools/create_demo_tank.py tools/create_scout_v2.py tools/create_cinder.py \
             tools/convert_scout_vehicle.py tools/convert_vehicle_artwork.py tools/modern_textures.py \
-            tools/remaster_textures.py tools/n64_texture.py tools/modern_benchmark.py "$stage/tools/"
-        cp assets/profiles/m1a1.json COPYING PROJECT_HANDOFF.md docs/MOD-012-FAITHFUL-REMASTER.md "$stage/"
-        cp port/pc/recomp/patches/rt64-{modern-presentation,remaster}.patch "$stage/"
+            tools/remaster_textures.py tools/texture_reconstruction.py tools/n64_texture.py \
+            tools/modern_benchmark.py tools/check_repository.py \
+            tests/test_remaster_textures.py tests/test_modernized_alpha.py \
+            port/pc/recomp/patches/rt64-{modern-presentation,remaster,advanced-visuals}.patch \
+            | tar -x -C "$stage"
         mv -T -n "$stage" "$directory"
         printf '%s\n' "$directory"
         ;;
@@ -427,7 +462,7 @@ case "${1:-}" in
                 -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
                 -ex 'set print thread-events off' -ex 'set print elements 16' \
                 -ex 'set pagination off' -ex 'set disable-randomization off' -ex run \
-                -ex 'python exec("if gdb.selected_inferior().threads():\n for cmd in (\"info threads\", \"bt 32\", \"info symbol $pc\", \"info line *$pc\"):\n  gdb.execute(cmd)")' \
+                -ex 'python exec("if gdb.selected_inferior().threads():\n for cmd in (\"info threads\", \"thread apply all bt 24\", \"info symbol $pc\", \"info line *$pc\"):\n  gdb.execute(cmd)")' \
                 --args ./build-pc-rt64/BattleTanxGA --play "$rom_path"
         fi
         if command -v mangohud >/dev/null 2>&1; then
@@ -450,7 +485,7 @@ case "${1:-}" in
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'MOD-012 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], archive-remaster\n' >&2
+        printf 'MOD-013 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], archive-remaster\n' >&2
         printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
         printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2

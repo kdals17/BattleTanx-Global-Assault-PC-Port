@@ -1,0 +1,240 @@
+--- a/src/common/rt64_user_configuration.h
++++ b/src/common/rt64_user_configuration.h
+@@ -76,4 +76,7 @@
+             OptionCount
+         };
++
++        float worldAtmosphere = 0.0f;
++        float worldSurfaceShading = 0.0f;
+
+         enum class HardwareResolve {
+--- a/src/hle/rt64_application.cpp
++++ b/src/hle/rt64_application.cpp
+@@ -623,4 +623,7 @@
+ #   endif
+
++        if (appWindow) {
++            appWindow->sdlRestoreFilter();
++        }
+         state.reset();
+         workloadQueue.reset();
+--- a/src/hle/rt64_application_window.cpp
++++ b/src/hle/rt64_application_window.cpp
+@@ -34,4 +34,6 @@
+
+     ApplicationWindow::~ApplicationWindow() {
++        sdlRestoreFilter();
++
+         if (HookedApplicationWindow == this) {
+             HookedApplicationWindow = nullptr;
+@@ -393,4 +395,18 @@
+     }
+
++    void ApplicationWindow::sdlRestoreFilter() {
++        if (!sdlEventFilterInstalled) {
++            return;
++        }
++
++        SDL_EventFilter active = nullptr;
++        void *userdata = nullptr;
++        if (SDL_GetEventFilter(&active, &userdata) && (active == &ApplicationWindow::sdlEventFilter) && (userdata == this)) {
++            SDL_SetEventFilter(sdlEventFilterStored, sdlEventFilterUserdata);
++        }
++
++        sdlEventFilterInstalled = false;
++    }
++
+     int ApplicationWindow::sdlEventFilter(void *userdata, SDL_Event *event) {
+         // Run it through the listener's event filter. If it's processed by the listener, the event should be filtered.
+--- a/src/hle/rt64_application_window.h
++++ b/src/hle/rt64_application_window.h
+@@ -73,4 +73,5 @@
+         bool detectWindowMoved();
+         void sdlCheckFilterInstallation();
++        void sdlRestoreFilter();
+         static int sdlEventFilter(void *userdata, SDL_Event *event);
+
+--- a/src/hle/rt64_state.cpp
++++ b/src/hle/rt64_state.cpp
+@@ -4,4 +4,6 @@
+
+ #include "rt64_state.h"
++
++#include "shared/rt64_blender.h"
+
+ #include <cassert>
+@@ -732,4 +734,20 @@
+                         rdpTileCursor++;
+                     }
++
++                    if (textureUseCallback) {
++                        const auto &mode = gameCall.callDesc.otherMode;
++                        const bool perspective = proj.type == Projection::Type::Perspective;
++                        const bool opaque = campaignWorldPresentation && mode.zCmp() && mode.zUpd() &&
++                            (mode.zMode() == ZMODE_OPA) && (mode.alphaCompare() == 0) &&
++                            !mode.cvgXAlpha() && !interop::Blender::usesAlphaBlend(mode);
++                        const auto kind = !perspective ? TextureUse::Screen :
++                            (opaque ? TextureUse::OpaqueWorld : TextureUse::OtherWorld);
++                        for (uint32_t i = gameCall.callDesc.tileIndex; i < rdpTileLimit; i++) {
++                            const auto &tile = workload.drawData.callTiles[i];
++                            if (tile.valid && !tile.tileCopyUsed && !tile.rawTMEM && (tile.tmemHashOrID != 0)) {
++                                textureUseCallback(tile.tmemHashOrID, kind);
++                            }
++                        }
++                    }
+                 }
+             }
+@@ -756,4 +774,5 @@
+         // Copy the current state's extended parameters into the workload.
+         workload.extended.ditherNoiseStrength = extended.ditherNoiseStrength;
++        workload.extended.campaignWorldPresentation = campaignWorldPresentation;
+
+         auto emitTileWarning = [&](CommandWarning warning, size_t tileIndex) {
+--- a/src/hle/rt64_state.h
++++ b/src/hle/rt64_state.h
+@@ -4,4 +4,6 @@
+
+ #pragma once
++
++#include <functional>
+
+ #include "xxHash/xxh3.h"
+@@ -124,4 +126,8 @@
+         External ext;
+
++        enum class TextureUse { OpaqueWorld, OtherWorld, Screen };
++        bool campaignWorldPresentation = false;
++        std::function<void(uint64_t, TextureUse)> textureUseCallback;
++
+         struct Extended {
+             uint16_t refreshRate = UINT16_MAX;
+--- a/src/hle/rt64_workload.h
++++ b/src/hle/rt64_workload.h
+@@ -233,4 +233,5 @@
+             uint32_t testZIndexCount = 0;
+             float ditherNoiseStrength = 1.0f;
++            bool campaignWorldPresentation = false;
+         } extended;
+
+--- a/src/hle/rt64_workload_queue.cpp
++++ b/src/hle/rt64_workload_queue.cpp
+@@ -249,3 +249,5 @@
+         workloadConfig.fixRectLR = ext.sharedResources->enhancementConfig.rect.fixRectLR;
++        workloadConfig.worldAtmosphere = ext.sharedResources->userConfig.worldAtmosphere;
++        workloadConfig.worldSurfaceShading = ext.sharedResources->userConfig.worldSurfaceShading;
+         workloadConfig.postBlendNoise = ext.sharedResources->emulatorConfig.dither.postBlendNoise;
+         workloadConfig.postBlendNoiseNegative = ext.sharedResources->emulatorConfig.dither.postBlendNoiseNegative;
+@@ -621,4 +623,8 @@
+                     drawParams.ubershadersOnly = ubershadersOnly;
+                     drawParams.fixRectLR = workloadConfig.fixRectLR;
++                    if (workload.extended.campaignWorldPresentation) {
++                        drawParams.worldAtmosphere = workloadConfig.worldAtmosphere;
++                        drawParams.worldSurfaceShading = workloadConfig.worldSurfaceShading;
++                    }
+                     drawParams.postBlendNoise = workloadConfig.postBlendNoise;
+                     drawParams.postBlendNoiseNegative = workloadConfig.postBlendNoiseNegative;
+--- a/src/hle/rt64_workload_queue.h
++++ b/src/hle/rt64_workload_queue.h
+@@ -57,4 +57,6 @@
+             uint32_t targetRate = 0;
+             bool fixRectLR = false;
++            float worldAtmosphere = 0.0f;
++            float worldSurfaceShading = 0.0f;
+             bool postBlendNoise = false;
+             bool postBlendNoiseNegative = false;
+--- a/src/render/rt64_framebuffer_renderer.cpp
++++ b/src/render/rt64_framebuffer_renderer.cpp
+@@ -601,3 +601,7 @@
+                 rasterParams.renderIndex = i;
++                rasterParams.worldAtmosphere = triangles.worldAtmosphere;
++                rasterParams.worldSurfaceShading = triangles.worldSurfaceShading;
++                rasterParams.viewportCenter = { triangles.viewport.x + triangles.viewport.width * 0.5f,
++                    triangles.viewport.y + triangles.viewport.height * 0.5f };
+                 worker->commandList->setGraphicsPushConstants(0, &rasterParams);
+                 drawCallTriangles(drawCall);
+@@ -1600,4 +1604,6 @@
+                         auto &triangles = instanceDrawCall.triangles;
+                         triangles.shaderDesc = call.shaderDesc;
++                        triangles.worldAtmosphere = perspProj ? p.worldAtmosphere : 0.0f;
++                        triangles.worldSurfaceShading = perspProj ? p.worldSurfaceShading : 0.0f;
+
+                         RasterShader *gpuShader = p.ubershadersOnly ? nullptr : p.rasterShaderCache->getGPUShader(call.shaderDesc);
+--- a/src/render/rt64_framebuffer_renderer.h
++++ b/src/render/rt64_framebuffer_renderer.h
+@@ -148,4 +148,6 @@
+             bool postBlendNoiseNegative;
+             uint32_t maxGameCall;
++            float worldAtmosphere = 0.0f;
++            float worldSurfaceShading = 0.0f;
+         };
+
+--- a/src/render/rt64_framebuffer_renderer_call.h
++++ b/src/render/rt64_framebuffer_renderer_call.h
+@@ -38,4 +38,6 @@
+                 uint32_t indexStart;
+                 uint32_t faceCount;
++                float worldAtmosphere;
++                float worldSurfaceShading;
+                 bool vertexTestZ : 1;
+                 bool postBlendDitherNoise : 1;
+--- a/src/shaders/RasterPS.hlsl
++++ b/src/shaders/RasterPS.hlsl
+@@ -45,4 +45,29 @@
+ }
+ #endif
++
++// Perspective clip W is the camera-axis distance for the guest world projection.
++// Reconstruct an approximate view-space surface from its on-screen derivatives.
++float3 applyWorldPresentation(float3 color, float4 position, float4 fogColor) {
++    const float distance = rcp(max(position.w, 0.00001f));
++    if (gConstants.worldSurfaceShading > 0.0f) {
++        const float2 ray = (position.xy - gConstants.viewportCenter) * gConstants.halfPixelOffset;
++        const float viewAspect = abs(gConstants.halfPixelOffset.y / gConstants.halfPixelOffset.x);
++        const float3 surfacePosition = float3(ray * float2(viewAspect, 1.0f) * distance * 0.67f, distance);
++        const float3 normal = cross(ddx(surfacePosition), ddy(surfacePosition));
++        const float magnitude = dot(normal, normal);
++        const float facing = abs(normal.z) * rsqrt(max(magnitude, 1e-12f));
++        const float contrast = (facing - 0.48f) * 0.19f * gConstants.worldSurfaceShading;
++        color += color * contrast * (1.0f - saturate(color));
++    }
++    if (gConstants.worldAtmosphere > 0.0f) {
++        const float fogValid = step(0.03f, max(fogColor.r, max(fogColor.g, fogColor.b)));
++        const float luma = dot(color, float3(0.2126f, 0.7152f, 0.0722f));
++        const float3 neutralHaze = lerp(luma.xxx, float3(0.42f, 0.45f, 0.48f), 0.42f);
++        const float3 haze = lerp(neutralHaze, fogColor.rgb, fogValid);
++        const float amount = smoothstep(550.0f, 3500.0f, distance) * gConstants.worldAtmosphere * 0.28f;
++        color = lerp(color, haze, amount);
++    }
++    return color;
++}
+
+ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float2 vertexUV, float4 vertexSmoothColor, float4 vertexFlatColor,
+@@ -226,4 +251,10 @@
+     // When using alpha blending, we store the blending factor into the dedicated output so the main one can be used for coverage.
+     const bool alphaBlend = (otherMode.cycleType() != G_CYC_COPY) && Blender::usesAlphaBlend(otherMode);
++    if (!alphaBlend && (gConstants.worldAtmosphere > 0.0f || gConstants.worldSurfaceShading > 0.0f) &&
++        otherMode.cycleType() < G_CYC_COPY && otherMode.zCmp() && otherMode.zUpd() &&
++        otherMode.zMode() == ZMODE_OPA && !zSourcePrim && !otherMode.cvgXAlpha() &&
++        otherMode.alphaCompare() == 0) {
++        resultColor.rgb = applyWorldPresentation(resultColor.rgb, vertexPosition, blInputs.fogColor);
++    }
+     if (alphaBlend) {
+         resultAlpha.a = resultColor.a;
+--- a/src/shaders/RasterVS.hlsl
++++ b/src/shaders/RasterVS.hlsl
+@@ -10,4 +10,5 @@
+ #include "Library.hlsli"
+
++// RasterPS also reads the world presentation values from these constants.
+ [[vk::push_constant]] ConstantBuffer<RasterParams> gConstants : register(b0, space0);
+
+--- a/src/shared/rt64_raster_params.h
++++ b/src/shared/rt64_raster_params.h
+@@ -13,4 +13,7 @@
+         uint renderIndex;
+         float2 halfPixelOffset;
++        float worldAtmosphere;
++        float worldSurfaceShading;
++        float2 viewportCenter;
+     };
+ #ifdef HLSL_CPU
