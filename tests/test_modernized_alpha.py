@@ -124,6 +124,23 @@ class ModernBenchmarkTests(unittest.TestCase):
         self.assertNotIn("presentation_fps", result)
         self.assertIsNone(bounds)
 
+    def test_campaign_timing_separates_clock_from_presentations(self):
+        frames = [{"time_us": 1_000_000 + n * 50000, "output_w": 2560, "output_h": 1440,
+                   "source_w": 2560, "source_h": 1440, "input_hz": 30, "target_hz": 60,
+                   "msaa": 2, "extra": 0, "submitted": 1, "vi": n * 3, "game_updates": n,
+                   "replacement_uses": n * 2, "active_updates": n, "guest_clock": 100 + (n * 3) // 2,
+                   "gameplay": 1, "world_draws": n, "visibility_cap_hits": 0,
+                   "resident_dds": 5, "consumed_hashes": 3} for n in range(201)]
+        render, _ = modern_benchmark.describe_frames(frames)
+        self.assertEqual(render["simulation_timing"], "measured")
+        self.assertEqual(render["guest_clock_ticks_per_second"], 30)
+        self.assertEqual(render["active_guest_updates_per_second"], 20)
+        self.assertEqual(render["presentation_fps"], 20)
+        self.assertEqual(render["distinct_replacement_hashes_used_this_launch"], 3)
+        frames[80]["guest_clock"] = 0
+        self.assertNotEqual(modern_benchmark.describe_frames(frames)[0]["simulation_timing"], "measured")
+        self.assertNotEqual(modern_benchmark.describe_frames(frames[:50])[0]["simulation_timing"], "measured")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
@@ -30,6 +31,7 @@
 #include "btga/texture_packs.hpp"
 #include "btga/model_replacement.hpp"
 #include "btga/btga_gameplay.h"
+#include "btga/campaign_presentation.hpp"
 #include "btga/dedicated_resume.hpp"
 #include "btga/gameplay_digest.hpp"
 #include "btga/gameplay_snapshot.hpp"
@@ -44,9 +46,9 @@
 #include "render/rt64_texture_cache.h"
 #include "ultramodern/ultramodern.hpp"
 
-std::uint32_t btga_completed_game_updates();
-
 namespace {
+enum class BenchmarkPhase { Idle, Armed, Running, Finished };
+
 constexpr std::uint8_t online_state_version = 1;
 constexpr std::uint8_t online_state_ack_version = 2;
 constexpr std::size_t online_state_packet_size = 17;
@@ -171,6 +173,7 @@ void configure_presentation(RT64::UserConfiguration& config, const btga::PcSetti
     }
     config.threePointFiltering = settings.three_point_filtering;
     config.presentationColorGrade = settings.color_grade;
+    config.presentationTonality = settings.tonality;
     config.refreshRate = settings.frame_limit > 0 ? Config::RefreshRate::Manual : Config::RefreshRate::Original;
     config.refreshRateTarget = settings.frame_limit > 0 ? settings.frame_limit : 60;
 }
@@ -420,8 +423,17 @@ public:
                 frame_trace_.open(std::filesystem::path{trace_path}, std::ios::trunc);
                 if (frame_trace_) {
                     frame_trace_enabled_ = true;
+                    if (const char* text = std::getenv("BTGA_BENCHMARK_SECONDS"); text && *text) {
+                        const std::string_view value{text};
+                        int seconds = 0;
+                        const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), seconds);
+                        if (ec == std::errc{} && end == value.data() + value.size() && seconds >= 0 && seconds <= 3600) {
+                            trace_duration_ = std::chrono::seconds(seconds);
+                        }
+                    }
                     frame_trace_ << "time_us,output_w,output_h,source_w,source_h,input_hz,target_hz,"
-                                    "msaa,extra,submitted,vi,game_updates,replacement_uses\n";
+                                    "msaa,extra,submitted,vi,game_updates,replacement_uses,active_updates,"
+                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes\n";
                     frame_trace_.flush();
                     configuration.frameCallback = [this](const auto& sample) { record_frame(sample); };
                 } else {
@@ -450,6 +462,7 @@ public:
             app_->processDeveloperShortcut(RT64::Application::DeveloperShortcut::Inspector);
         }
         if (app_) {
+            if (frame_trace_enabled_) app_->textureCache->trackReplacementHashes = true;
             if (app_->swapChain != nullptr) app_->swapChain->setVsyncEnabled(pc_settings.vsync);
             log_video_settings(pc_settings);
             if (const char* dump = std::getenv("BTGA_PRIVATE_TEXTURE_DUMP"); dump && *dump) {
@@ -518,7 +531,13 @@ public:
             apply_render_settings();
         }
     }
-    void shutdown() override { if (app_) app_->end(); }
+    void shutdown() override {
+        if (!app_) return;
+        const bool trace = environment_flag_enabled("BTGA_SHUTDOWN_TRACE");
+        if (trace) std::cerr << "BTGA_SHUTDOWN renderer_begin\n";
+        app_->end();
+        if (trace) std::cerr << "BTGA_SHUTDOWN renderer_end\n";
+    }
     std::uint32_t get_display_framerate() const override {
         return app_ ? app_->presentQueue->ext.sharedResources->swapChainRate : 60U;
     }
@@ -538,12 +557,25 @@ public:
 
     bool toggle_benchmark_capture() {
         if (!frame_trace_enabled_) return false;
-        const unsigned phase = trace_phase_.load(std::memory_order_relaxed);
-        if (phase < 2) {
-            trace_phase_.store(phase + 1, std::memory_order_relaxed);
-            std::cerr << (phase == 0 ? "BTGA_VIDEO benchmark started\n" : "BTGA_VIDEO benchmark stopped\n");
+        auto phase = trace_phase_.load();
+        for (;;) {
+            switch (phase) {
+            case BenchmarkPhase::Idle:
+                if (!trace_phase_.compare_exchange_weak(phase, BenchmarkPhase::Armed)) break;
+                std::cerr << "BTGA_VIDEO benchmark armed for active gameplay\n";
+                return true;
+            case BenchmarkPhase::Armed:
+                if (!trace_phase_.compare_exchange_weak(phase, BenchmarkPhase::Idle)) break;
+                std::cerr << "BTGA_VIDEO benchmark cancelled before gameplay\n";
+                return true;
+            case BenchmarkPhase::Running:
+                if (!trace_phase_.compare_exchange_weak(phase, BenchmarkPhase::Finished)) break;
+                std::cerr << "BTGA_VIDEO benchmark stopped manually\n";
+                return true;
+            case BenchmarkPhase::Finished:
+                return true;
+            }
         }
-        return true;
     }
 
     void toggle_private_texture_capture() {
@@ -2019,7 +2051,9 @@ private:
     }
 
     void reload_texture_packs() {
-        texture_packs_ = btga::discover_texture_packs(pc_data_path / "texture-packs");
+        texture_packs_ = environment_flag_enabled("BTGA_TEXTURE_PACK_ONLY")
+            ? std::vector<btga::TexturePackInfo>{}
+            : btga::discover_texture_packs(pc_data_path / "texture-packs");
         if (const char* extra = std::getenv("BTGA_TEXTURE_PACK"); extra && *extra) {
             const std::filesystem::path path{extra};
             std::error_code error;
@@ -2039,7 +2073,8 @@ private:
             app_->textureCache->clearReplacementDirectories();
             texture_pack_status_ = texture_packs_.empty() ? "No texture packs found." :
                 "Texture packs are disabled.";
-            if (frame_trace_enabled_) std::cerr << "BTGA_VIDEO texture_packs_loaded=0\n";
+            if (frame_trace_enabled_) std::cerr << "BTGA_VIDEO texture_packs_loaded=0\n"
+                                                   "BTGA_VIDEO texture_bindings_registered=0\n";
             return;
         }
 
@@ -2052,6 +2087,14 @@ private:
             texture_pack_status_ = "Loaded " + std::to_string(texture_packs_.size()) +
                 (texture_packs_.size() == 1 ? " texture pack." : " texture packs.");
             if (frame_trace_enabled_) std::cerr << "BTGA_VIDEO texture_packs_loaded=" << directories.size() << '\n';
+            if (frame_trace_enabled_) {
+                // Only the graphics thread rebuilds the directory list.
+                std::size_t registered = 0;
+                for (const auto& paths : app_->textureCache->textureMap.replacementMap.fileSystemResolvedPaths) {
+                    registered += paths.size();
+                }
+                std::cerr << "BTGA_VIDEO texture_bindings_registered=" << registered << '\n';
+            }
         }
         else {
             texture_pack_status_ = "One or more texture packs failed to load. See the log for details.";
@@ -2066,26 +2109,52 @@ private:
                   << " target=" << settings.frame_limit << " requested_msaa=" << settings.antialiasing
                   << " vsync=" << settings.vsync << " grade=" << settings.color_grade
                   << " filter=" << static_cast<int>(settings.presentation_filter)
-                  << " three_point=" << settings.three_point_filtering << '\n';
+                  << " three_point=" << settings.three_point_filtering
+                  << " tone=" << settings.tonality << " wide_world=" << settings.wide_world_visibility << '\n';
     }
 
     void record_frame(const RT64::PresentQueue::FrameSample& sample) {
-        const auto phase = trace_phase_.load(std::memory_order_relaxed);
-        if (phase != 1) {
+        auto phase = trace_phase_.load();
+        if (phase == BenchmarkPhase::Idle || phase == BenchmarkPhase::Finished) {
             if (trace_dirty_) frame_trace_.flush();
             trace_dirty_ = false;
             return;
         }
-        const auto now = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto time = std::chrono::steady_clock::now();
+        const auto timing = btga::guest_timing();
+        const bool gameplay = timing.active && time - timing.observed < std::chrono::milliseconds(250);
+        if (phase == BenchmarkPhase::Armed) {
+            if (!gameplay || !sample.submitted || sample.sourceWidth == 0 ||
+                !trace_phase_.compare_exchange_strong(phase, BenchmarkPhase::Running)) return;
+            trace_start_ = time;
+            std::cerr << "BTGA_VIDEO benchmark started";
+            if (trace_duration_.count() > 0) std::cerr << " for " << trace_duration_.count() << " s";
+            std::cerr << '\n';
+        }
+        const auto now = std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count();
+        if (trace_rows_ % 30 == 0) trace_texture_counts_ = app_->textureCache->replacementUsageCounts();
         frame_trace_ << now << ',' << sample.outputWidth << ',' << sample.outputHeight
                      << ',' << sample.sourceWidth << ',' << sample.sourceHeight
                      << ',' << sample.inputRate << ',' << sample.targetRate << ',' << sample.samples
                      << ',' << sample.extraPresent << ',' << sample.submitted
-                     << ',' << vi_event_count->load(std::memory_order_relaxed) << ',' << btga_completed_game_updates()
-                     << ',' << app_->textureCache->replacementUses.load(std::memory_order_relaxed) << '\n';
+                     << ',' << vi_event_count->load(std::memory_order_relaxed) << ',' << timing.updates
+                     << ',' << app_->textureCache->replacementUses.load(std::memory_order_relaxed)
+                     << ',' << timing.active_updates << ',' << timing.game_clock_ticks << ',' << gameplay
+                     << ',' << timing.world_draws << ',' << timing.visibility_cap_hits
+                     << ',' << trace_texture_counts_.first << ',' << trace_texture_counts_.second << '\n';
         trace_dirty_ = true;
         if (++trace_rows_ % 60 == 0) frame_trace_.flush();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(time - trace_start_);
+        if (trace_duration_.count() > 0 && elapsed >= trace_duration_) {
+            auto running = BenchmarkPhase::Running;
+            if (trace_phase_.compare_exchange_strong(running, BenchmarkPhase::Finished)) {
+                frame_trace_.flush();
+                std::cerr << "BTGA_VIDEO benchmark stopped automatically after " << elapsed.count() << " s\n";
+            }
+        } else if (elapsed.count() >= trace_last_progress_ + 5) {
+            trace_last_progress_ = elapsed.count();
+            std::cerr << "BTGA_VIDEO benchmark active " << trace_last_progress_ << " s\n";
+        }
     }
 
     void draw_binding(const char* label, std::string& binding, int index) {
@@ -2173,13 +2242,15 @@ private:
                                      "21:9\0" "32:9\0")) {
                         draft_settings_.aspect_ratio = static_cast<btga::AspectRatioMode>(aspect);
                     }
-                    ImGui::SliderFloat("Internal render scale", &draft_settings_.render_scale, 0.5F, 8.0F, "%.2fx");
+                    ImGui::SliderFloat("Internal render scale", &draft_settings_.render_scale, 0.5F, 9.0F, "%.2fx");
                     int filter = static_cast<int>(draft_settings_.presentation_filter);
                     if (ImGui::Combo("Output filtering", &filter, "Nearest\0Linear\0Pixel sharp\0")) {
                         draft_settings_.presentation_filter = static_cast<btga::PresentationFilter>(filter);
                     }
                     ImGui::Checkbox("Original three-point texture filtering", &draft_settings_.three_point_filtering);
                     ImGui::SliderFloat("Color grade", &draft_settings_.color_grade, 0.0F, 1.0F, "%.2f");
+                    ImGui::SliderFloat("Tonal shading", &draft_settings_.tonality, 0.0F, 1.0F, "%.2f");
+                    ImGui::Checkbox("16:9 campaign world visibility", &draft_settings_.wide_world_visibility);
                     int aa = draft_settings_.antialiasing == 8 ? 3 : draft_settings_.antialiasing / 2;
                     if (ImGui::Combo("Antialiasing", &aa, "Off\0MSAA 2x\0MSAA 4x\0MSAA 8x\0")) {
                         constexpr int values[] = {0, 2, 4, 8};
@@ -2373,7 +2444,11 @@ private:
     std::uint8_t* rdram_ = nullptr;
     std::ofstream frame_trace_;
     bool frame_trace_enabled_ = false;
-    std::atomic_uint trace_phase_{0};
+    std::atomic<BenchmarkPhase> trace_phase_{BenchmarkPhase::Idle};
+    std::chrono::steady_clock::time_point trace_start_{};
+    std::chrono::seconds trace_duration_{0};
+    std::chrono::seconds::rep trace_last_progress_ = 0;
+    std::pair<std::size_t, std::size_t> trace_texture_counts_{};
     unsigned trace_rows_ = 0;
     bool trace_dirty_ = false;
     std::filesystem::path texture_capture_path_;

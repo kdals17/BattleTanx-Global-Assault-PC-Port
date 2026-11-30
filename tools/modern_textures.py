@@ -97,6 +97,11 @@ def dds_rgba8(width, height, pixels):
         pixels = bytes(mip)
         levels.append(pixels)
         w, h = nw, nh
+    return pack_rgba8_dds(width, height, levels)
+
+
+def pack_rgba8_dds(width, height, levels):
+    """Write the common DDS header around a caller-supplied RGBA mip chain."""
     header = (124, 0x2100F, height, width, width * 4, 0, len(levels), *(0,) * 11,
               32, 4, 0x30315844, 0, 0, 0, 0, 0, 0x401008, 0, 0, 0, 0)
     dx10 = (28, 3, 0, 1, 0)  # DXGI_FORMAT_R8G8B8A8_UNORM, 2D, one surface.

@@ -14,8 +14,8 @@ the repository's Releases page. This remains development software: in-game
 save-flow validation, long-session stability, every game mode, and
 representative GPU/controller combinations still need broader validation.
 
-For the Linux 1440p modernization preset, campaign benchmark and local
-texture-pack workflow, see the [MOD-011 alpha guide](../../docs/MOD-011-MODERNIZED-ALPHA.md).
+For the Linux launch with original models, bulk local texture enhancement
+and a 60-second campaign benchmark, see the [MOD-012 remaster guide](../../docs/MOD-012-FAITHFUL-REMASTER.md).
 
 ## Run a Windows release
 

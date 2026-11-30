@@ -33,8 +33,13 @@ elif ! git -C "$nfd" apply --reverse --check "$patch" 2>/dev/null; then
     exit 1
 fi
 
-for name in custom-overlay modern-presentation; do
+for name in custom-overlay modern-presentation remaster; do
     patch="$root/port/pc/recomp/patches/rt64-$name.patch"
+    # The remaster patch extends several hunks of the earlier presentation patch.
+    if [[ "$name" == modern-presentation ]] &&
+        git -C "$destination" apply --reverse --check "$root/port/pc/recomp/patches/rt64-remaster.patch" 2>/dev/null; then
+        continue
+    fi
     if git -C "$destination" apply --check "$patch" 2>/dev/null; then
         git -C "$destination" apply "$patch"
     elif ! git -C "$destination" apply --reverse --check "$patch" 2>/dev/null; then

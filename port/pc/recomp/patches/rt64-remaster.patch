@@ -1,0 +1,125 @@
+--- a/src/common/rt64_user_configuration.h
++++ b/src/common/rt64_user_configuration.h
+@@ -91,6 +91,7 @@
+         int downsampleMultiplier;
+         Filtering filtering;
+         float presentationColorGrade = 0.0f;
++        float presentationTonality = 0.0f;
+         AspectRatio aspectRatio;
+         double aspectTarget;
+         AspectRatio extAspectRatio;
+--- a/src/shared/rt64_video_interface.h
++++ b/src/shared/rt64_video_interface.h
+@@ -14,6 +14,7 @@
+         float2 textureResolution;
+         float gamma;
+         float colorGrade;
++        float tonality;
+     };
+ #ifdef HLSL_CPU
+ };
+--- a/src/shaders/VideoInterfacePS.hlsl
++++ b/src/shaders/VideoInterfacePS.hlsl
+@@ -27,6 +27,15 @@
+         const float3 graded = saturate((luminance + 1.08f * (contrast - luminance)) * tint);
+         gammaCorrectedColor.rgb = lerp(source, graded, gConstants.colorGrade);
+     }
++    if (gConstants.tonality > 0.0f) {
++        // Shape encoded midtones and near-highlights without lifting the
++        // black level or dimming full-white interface elements.
++        const float3 source = saturate(gammaCorrectedColor.rgb);
++        const float luma = dot(source, float3(0.2126f, 0.7152f, 0.0722f));
++        const float mids = 0.12f * luma * (1.0f - luma) * (1.0f - smoothstep(0.48f, 0.73f, luma));
++        const float shoulder = 0.055f * smoothstep(0.56f, 0.85f, luma) * (1.0f - smoothstep(0.86f, 1.0f, luma));
++        gammaCorrectedColor.rgb = saturate(source + (mids - shoulder) * gConstants.tonality);
++    }
+     gammaCorrectedColor.rgb *= max(1.0f - outsideBorder.x - outsideBorder.y, 0.0f);
+     gammaCorrectedColor.a = 1.0f;
+     return gammaCorrectedColor;
+--- a/src/render/rt64_vi_renderer.h
++++ b/src/render/rt64_vi_renderer.h
+@@ -28,6 +28,7 @@
+             uint32_t textureHeight = 0;
+             UserConfiguration::Filtering filtering = UserConfiguration::Filtering::Linear;
+             float colorGrade = 0.0f;
++            float tonality = 0.0f;
+             const VI *vi = nullptr;
+         };
+
+--- a/src/render/rt64_vi_renderer.cpp
++++ b/src/render/rt64_vi_renderer.cpp
+@@ -79,6 +79,7 @@
+         pushConstants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
+         pushConstants.gamma = p.vi->gamma();
+         pushConstants.colorGrade = p.colorGrade;
++        pushConstants.tonality = p.tonality;
+
+         p.commandList->setPipeline(shader->pipeline.get());
+         p.commandList->setGraphicsPipelineLayout(shader->pipelineLayout.get());
+--- a/src/hle/rt64_present_queue.cpp
++++ b/src/hle/rt64_present_queue.cpp
+@@ -100,7 +100,7 @@
+         EnhancementConfiguration::Presentation::Mode presentationMode;
+         UserConfiguration::RefreshRate refreshRate;
+         UserConfiguration::Filtering filtering;
+-        float colorGrade;
++        float colorGrade, tonality;
+         uint32_t viOriginalRate;
+         uint32_t targetRate;
+         {
+@@ -110,6 +110,7 @@
+             refreshRate = ext.sharedResources->userConfig.refreshRate;
+             filtering = ext.sharedResources->userConfig.filtering;
+             colorGrade = ext.sharedResources->userConfig.presentationColorGrade;
++            tonality = ext.sharedResources->userConfig.presentationTonality;
+             viOriginalRate = ext.sharedResources->viOriginalRate;
+             targetRate = ext.sharedResources->targetRate;
+         }
+@@ -323,6 +324,7 @@
+                     renderParams.downsamplingScale = 1;
+                     renderParams.filtering = filtering;
+                     renderParams.colorGrade = colorGrade;
++                    renderParams.tonality = tonality;
+                     renderParams.vi = &present.screenVI;
+
+                     const bool useDownsampling = (colorTarget->downsampleMultiplier > 1);
+--- a/src/render/rt64_texture_cache.h
++++ b/src/render/rt64_texture_cache.h
+@@ -153,6 +153,9 @@
+
+     struct TextureCache {
+         std::atomic<uint64_t> replacementUses{0};
++        std::unordered_set<uint64_t> consumedReplacementHashes; // guarded by textureMapMutex
++        std::atomic<bool> trackReplacementHashes{false};
++        std::pair<size_t, size_t> replacementUsageCounts();
+         struct StreamDescription {
+             uint32_t fileSystemIndex = 0;
+             std::string relativePath;
+--- a/src/render/rt64_texture_cache.cpp
++++ b/src/render/rt64_texture_cache.cpp
+@@ -1313,7 +1313,12 @@
+     bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
+         std::unique_lock lock(textureMapMutex);
+         const bool found = textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
+-        if (found && textureReplaced) replacementUses.fetch_add(1, std::memory_order_relaxed);
++        if (found && textureReplaced) {
++            replacementUses.fetch_add(1, std::memory_order_relaxed);
++            if (trackReplacementHashes.load(std::memory_order_relaxed) && consumedReplacementHashes.size() < 65536) {
++                consumedReplacementHashes.insert(hash);
++            }
++        }
+         return found;
+     }
+
+@@ -1392,6 +1397,11 @@
+         uploadQueueChanged.notify_all();
+
+         return true;
++    }
++
++    std::pair<size_t, size_t> TextureCache::replacementUsageCounts() {
++        const std::unique_lock lock(textureMapMutex);
++        return { textureMap.replacementMap.loadedTextureMap.size(), consumedReplacementHashes.size() };
+     }
+
+     bool TextureCache::hasReplacement(uint64_t hash) {

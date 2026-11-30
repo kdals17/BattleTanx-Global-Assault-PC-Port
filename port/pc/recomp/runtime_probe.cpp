@@ -74,6 +74,7 @@ bool automated_online_host = false;
 bool dedicated_test_scripted_inputs = false;
 std::uint64_t dedicated_test_input_poll = 0U;
 bool boot_requested = false;
+bool trace_shutdown = false;
 // Headless builds do not compile the RT64/SDL block, but the dedicated input
 // bridge still needs to distinguish them from an interactive renderer.
 bool interactive = false;
@@ -613,6 +614,13 @@ extern "C" bool btga_extended_visibility_enabled() {
     return pc_settings.mod_extended_visibility;
 }
 
+extern "C" bool btga_wide_world_visibility_enabled() {
+    if (!interactive || btga_dedicated_enabled() || btga_dedicated_client_enabled() ||
+        btga::preboot_online_seed()) return false;
+    const std::lock_guard lock(input_settings_mutex);
+    return pc_settings.wide_world_visibility && pc_settings.aspect_ratio == btga::AspectRatioMode::Ratio16x9;
+}
+
 extern "C" bool btga_independent_turret_enabled() {
     // Turret aim is simulation-affecting state. Until it is represented in the
     // dedicated protocol, allowing each peer's local setting/input to drive it
@@ -766,6 +774,7 @@ void drive_headless_runtime(void*) {
         while (SDL_PollEvent(&event)) {
             btga::renderer::process_settings_event(&event);
             if (event.type == SDL_QUIT) {
+                if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN window_close\n";
                 ultramodern::quit();
                 return;
             }
@@ -955,12 +964,15 @@ int runtime_main(int argc, char** argv) {
     if (preset_name && *preset_name) {
         const auto preset = btga::presentation_preset(preset_name);
         if (!preset) {
-            std::cerr << "Unknown presentation preset. Use original, modern or performance.\n";
+            std::cerr << "Unknown presentation preset. Use original, remastered, enhanced or performance.\n";
             return 2;
         }
-        settings_path = config_path / (std::string{"settings-"} + preset_name + ".ini");
+        settings_path = config_path / (*preset == btga::PresentationPreset::Performance
+            ? "settings-remastered-performance.ini" : std::string{"settings-"} + preset_name + ".ini");
         if (!std::filesystem::exists(settings_path)) {
-            pc_settings = btga::PcSettings::load(legacy_settings_path);
+            const auto modern_settings_path = config_path / "settings-modern.ini";
+            pc_settings = btga::PcSettings::load(*preset != btga::PresentationPreset::Original &&
+                std::filesystem::exists(modern_settings_path) ? modern_settings_path : legacy_settings_path);
             pc_settings.apply_presentation_preset(*preset);
             if (*preset != btga::PresentationPreset::Original) {
                 for (auto& controller : pc_settings.controllers) {
@@ -1352,7 +1364,10 @@ int runtime_main(int argc, char** argv) {
         .error_handling_callbacks = {.message_box = show_error},
         .threads_callbacks = {.get_game_thread_name = game_thread_name},
     };
+    const char* shutdown_trace = std::getenv("BTGA_SHUTDOWN_TRACE");
+    trace_shutdown = shutdown_trace && std::string_view{shutdown_trace} == "1";
     recomp::start(config);
+    if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN runtime_returned\n";
 #ifdef BTGA_HAS_RT64
     for (auto& gamepad : gamepads) {
         if (gamepad != nullptr) {
@@ -1372,6 +1387,7 @@ int runtime_main(int argc, char** argv) {
         SDL_Quit();
     }
 #endif
+    if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN host_cleanup_complete\n";
     return 0;
 }
 

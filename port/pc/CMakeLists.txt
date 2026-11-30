@@ -27,6 +27,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(btga_pc_core
     src/bootstrap_recovery.cpp
+    src/campaign_presentation.cpp
     src/client_resync.cpp
     src/authority_health.cpp
     src/authority_lease.cpp
@@ -88,6 +89,9 @@ enable_testing()
 add_executable(btga_pc_tests tests/core_tests.cpp)
 target_link_libraries(btga_pc_tests PRIVATE btga_pc_core)
 add_test(NAME btga_pc_core COMMAND btga_pc_tests)
+add_executable(btga_campaign_presentation_tests tests/campaign_presentation_tests.cpp)
+target_link_libraries(btga_campaign_presentation_tests PRIVATE btga_pc_core)
+add_test(NAME btga_campaign_presentation COMMAND btga_campaign_presentation_tests)
 
 add_executable(btga_model_capture_tests tests/model_capture_tests.cpp)
 target_link_libraries(btga_model_capture_tests PRIVATE btga_pc_core)

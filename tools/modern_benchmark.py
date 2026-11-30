@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Run a local benchmark and package a path-free MOD-011 summary."""
+"""Run a local benchmark and package a path-free summary."""
 
 import argparse
 import csv
+import hashlib
 import json
 import math
+import os
 import re
 import statistics
 import subprocess
@@ -80,9 +82,13 @@ def rows(path, columns):
         return []
     with path.open(newline="", encoding="utf-8") as stream:
         parsed = []
-        for row in csv.DictReader(stream):
+        reader = csv.DictReader(stream)
+        campaign_columns = ("active_updates", "guest_clock", "gameplay", "world_draws",
+                            "visibility_cap_hits", "resident_dds", "consumed_hashes")
+        extension = campaign_columns if set(campaign_columns) <= set(reader.fieldnames or ()) else ()
+        for row in reader:
             try:
-                parsed.append({key: int(row[key]) for key in columns})
+                parsed.append({key: int(row[key]) for key in (*columns, *extension)})
             except (ValueError, KeyError, TypeError):
                 continue  # A forcibly closed process can leave a partial row.
     return parsed
@@ -120,6 +126,28 @@ def describe_frames(frames):
             for (sw, sh, ow, oh), count in sizes.most_common(8)
         ],
     })
+    if "gameplay" in first:
+        active_ms = sum(delta for f, delta in zip(visible, intervals) if f["gameplay"])
+        active_updates = last["active_updates"] - first["active_updates"]
+        clock_steps = [(b["guest_clock"] - a["guest_clock"]) % 2**32
+                       for a, b in zip(visible, visible[1:])]
+        clock_delta = sum(clock_steps)
+        summary.update({
+            "active_gameplay_percent": round(100 * active_ms / (elapsed * 1000), 2),
+            "active_guest_updates": active_updates,
+            "wide_world_draws": last["world_draws"] - first["world_draws"],
+            "visibility_cap_hits": last["visibility_cap_hits"] - first["visibility_cap_hits"],
+            "peak_resident_replacement_files": max(f["resident_dds"] for f in visible),
+            "distinct_replacement_hashes_used_this_launch": max(f["consumed_hashes"] for f in visible),
+        })
+        if active_ms >= max(5000, 900 * elapsed) and active_updates > 0 and 0 < clock_delta <= 120 * elapsed:
+            summary["simulation_timing"] = "measured"
+            summary["active_guest_updates_per_second"] = round(1000 * active_updates / active_ms, 2)
+            summary["guest_clock_ticks_per_second"] = round(clock_delta / elapsed, 2)
+        else:
+            summary["simulation_timing"] = "insufficient gameplay or discontinuous game clock"
+    else:
+        summary["simulation_timing"] = "legacy capture without gameplay evidence"
     return summary, (first["time_us"], last["time_us"])
 
 
@@ -149,7 +177,7 @@ def describe_log(path):
     counts = Counter()
     settings = []
     sampled_components = set()
-    stopped = False
+    stopped = None
     if path.is_file():
         with path.open(encoding="utf-8", errors="replace") as log:
             for line in log:
@@ -161,10 +189,13 @@ def describe_log(path):
                     except (ValueError, TypeError):
                         pass
                 elif match := re.fullmatch(r"BTGA_VIDEO settings (scale=[0-9.]+ aspect=[0-9a-z_:]+ target=\d+ "
-                                           r"requested_msaa=\d+ vsync=[01] grade=[0-9.]+ filter=[0-2] three_point=[01])\s*", line):
+                                           r"requested_msaa=\d+ vsync=[01] grade=[0-9.]+ filter=[0-2] three_point=[01]"
+                                           r"(?: tone=[0-9.]+ wide_world=[01])?)\s*", line):
                     settings.append(dict(kv.split("=") for kv in match[1].split()))
                 elif match := re.fullmatch(r"BTGA_VIDEO texture_packs_loaded=(\d+)\s*", line):
                     counts["last_reported_pack_count"] = int(match[1])
+                elif match := re.fullmatch(r"BTGA_VIDEO texture_bindings_registered=(\d+)\s*", line):
+                    counts["last_registered_bindings"] = int(match[1])
                 elif "fallback" in line and line.startswith(("BTGA_HULL ", "BTGA_VEHICLE ")):
                     counts["sampled_vehicle_fallbacks"] += 1
                     if match := re.search(r"\breason=([a-z_]+)\s*$", line):
@@ -173,10 +204,30 @@ def describe_log(path):
                                       "JSON parsing error:", "Failed to load file system as")):
                     counts["texture_pack_errors"] += 1
                 elif line.startswith("BTGA_VIDEO benchmark stopped"):
-                    stopped = True
+                    stopped = "automatic" if " automatically " in line else "manual"
                 elif re.match(r"^(RT64 renderer setup failed|Failed to create swap chain|Vulkan error:)", line):
                     counts["renderer_errors"] += 1
+                elif match := re.fullmatch(r"BTGA_SHUTDOWN (window_close|renderer_begin|renderer_end|"
+                                           r"runtime_returned|host_cleanup_complete)\s*", line):
+                    counts[f"shutdown_{match[1]}"] += 1
     return settings, sorted(sampled_components), dict(counts), stopped
+
+
+def pack_counts():
+    manifest = os.environ.get("BTGA_REMASTER_MANIFEST")
+    pack = os.environ.get("BTGA_TEXTURE_PACK")
+    if not manifest or not pack:
+        return {}
+    try:
+        report = json.loads(Path(manifest).read_text())
+        database = (Path(pack) / "rt64.json").read_bytes()
+        if report["database_sha256"] != hashlib.sha256(database).hexdigest():
+            return {}
+        counts = report["counts"]
+        return {key: counts[key] for key in ("source_hashes", "enhanced_hashes", "unique_dds", "original_fallbacks")
+                if key in counts and type(counts[key]) is int and 0 <= counts[key] <= 8192}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def bundle(directory, preset, vehicle, status):
@@ -186,12 +237,24 @@ def bundle(directory, preset, vehicle, status):
     render, bounds = describe_frames(frames)
     settings, sampled, events, stopped = describe_log(directory / "game.log")
     utilization = describe_utilization(directory / "utilization.csv", bounds)
-    summary = {"format": "BTGA benchmark 1", "preset": preset, "requested_vehicle": vehicle,
-               "process_exit_status": status, "benchmark_stopped_with_f9": stopped,
+    textures = pack_counts()
+    if "enhanced_hashes" in textures:
+        textures["unregistered_pack_bindings"] = max(0, textures["enhanced_hashes"] -
+                                                    events.get("last_registered_bindings", 0))
+    try:
+        requested = int(os.environ.get("BTGA_BENCHMARK_SECONDS", "60"))
+    except ValueError:
+        requested = 60
+    target = requested if 0 < requested <= 3600 else 60
+    sufficient = bool(bounds and render["duration_seconds"] >= .95 * target and
+                      render.get("active_gameplay_percent", 0) >= 90 and stopped)
+    summary = {"format": "BTGA benchmark 2", "preset": preset, "requested_vehicle": vehicle,
+               "process_exit_status": status, "capture_stop": stopped, "capture_target_seconds": requested,
+               "sustained_gameplay_interval": sufficient,
                "render": render, "utilization": utilization,
-               "settings": settings, "sampled_vehicle_components": sampled, "events": events}
+               "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    lines = [f"MOD-011 · {preset} · process exit {status}"]
+    lines = [f"MOD-012 · {preset} · process exit {status}"]
     if bounds:
         mode = render["presented_textures"][0]
         source, output = ("×".join(map(str, mode[key])) for key in ("source", "output"))
@@ -201,14 +264,21 @@ def bundle(directory, preset, vehicle, status):
             f"{render['median_frametime_ms']} ms median",
             f"Most frequent internal texture {source} · output {output} · "
             f"{render['extra_presents']} extra presents",
-            f"{render['vi_events_per_second']} VI/s · {render['guest_update_calls_per_second']} guest updates/s",
+            f"{render['vi_events_per_second']} VI/s",
             f"Texture replacement uses {render['replacement_texture_lookups']} · "
             f"vehicle samples {', '.join(sampled) or 'none'}",
         ])
+        if render["simulation_timing"] == "measured":
+            lines.append(f"{render['active_guest_updates_per_second']} gameplay updates/s · "
+                         f"{render['guest_clock_ticks_per_second']} guest clock ticks/s")
+        else:
+            lines.append("Simulation timing unavailable for this capture.")
+        if not sufficient:
+            lines.append("Short or interrupted capture. Keep playing until the automatic stop for a sustained sample.")
     else:
-        lines.append("No timed gameplay interval. Press F9 twice during gameplay to measure it.")
+        lines.append("No timed gameplay interval. Press F9 once during active campaign play.")
     if bounds and not stopped:
-        lines.append("Capture ended without the F9 stop marker.")
+        lines.append("The session ended before the capture stop.")
     if "system_cpu_busy_percent" in utilization:
         lines.append(f"System CPU busy {utilization['system_cpu_busy_percent']}%")
     for device, percent in utilization.get("amd_gpu_busy_percent_by_pci", {}).items():
@@ -226,7 +296,7 @@ def bundle(directory, preset, vehicle, status):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("preset", choices=("modern", "performance", "original"))
+    parser.add_argument("preset", choices=("modern", "remastered", "enhanced", "performance", "original"))
     parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original"))
     parser.add_argument("launch", nargs=argparse.REMAINDER)
     args = parser.parse_args()

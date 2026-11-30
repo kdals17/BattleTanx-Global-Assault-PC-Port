@@ -11,53 +11,101 @@ rom_path="${BTGA_ROM:-$HOME/Downloads/BattleTanx - Global Assault (USA).z64}"
 mapping_path="${BTGA_CONTROLLER_MAPPING_FILE:-$project_root/evaluation/wootbeer/BattleTanxGARecompiled-0.1.13-linux-x86_64/assets/gamecontrollerdb.txt}"
 blender_command=(flatpak run org.blender.Blender)
 alpha_private="$private_root/MOD-011"
+remaster_private="$private_root/MOD-012"
 
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-011-modernized-playable-alpha ]]; then
-            printf 'Switch to feature/mod-011-modernized-playable-alpha before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-012-faithful-remaster ]]; then
+            printf 'Switch to feature/mod-012-faithful-remaster before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-011-modernized-playable-alpha
+        git fetch origin feature/mod-012-faithful-remaster
         git merge --ff-only FETCH_HEAD
         ;;
-    play-modern)
-        preset="${2:-modern}"
+    play-remastered|play-modern)
+        preset="${2:-remastered}"
         case "$preset" in
-            modern) vehicle=cinder-enhanced ;;
-            performance) vehicle=cinder-standard ;;
-            original) vehicle=original ;;
-            *) printf 'Expected modern, performance or original.\n' >&2; exit 2 ;;
+            remastered|modern) preset=remastered; quality=remastered ;;
+            enhanced) quality=enhanced ;;
+            performance) quality=balanced ;;
+            original) quality=original ;;
+            *) printf 'Expected remastered, enhanced, performance or original.\n' >&2; exit 2 ;;
         esac
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
         mkdir -p "$diagnostics_root"
-        run="$(mktemp -d "$diagnostics_root/MOD-011-$preset.XXXXXX")"
+        run="$(mktemp -d "$diagnostics_root/MOD-012-$preset.XXXXXX")"
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
             BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
             BTGA_MODEL_CAPTURE_PATH BTGA_GDB_LAUNCH
         export BTGA_PRESENTATION_PRESET="$preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
-        export BTGA_PRIVATE_TEXTURE_DUMP="$alpha_private/texture-capture"
+        export BTGA_PRIVATE_TEXTURE_DUMP="$remaster_private/texture-captures/${run##*/}"
+        export BTGA_BENCHMARK_SECONDS="${BTGA_BENCHMARK_SECONDS:-60}"
+        export BTGA_SHUTDOWN_TRACE=1
         export BTGA_ALLOW_BUILTIN_MAPPING=1
         export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:+$MANGOHUD_CONFIG,}fps_limit=0,permit_upload=0"
         export BTGA_QUEUE_CAPTURE=0 BTGA_REPLACEMENT_DIAGNOSTICS=0
-        if [[ "$vehicle" == original ]]; then
-            unset BTGA_TEXTURE_PACK
-        else
-            export BTGA_REPLACEMENT_VEHICLE="${BTGA_ARTWORK_PACKAGE:-$repo_root/assets/modernized/$vehicle}"
-            if [[ -n "${BTGA_ARTWORK_PACKAGE:-}" ]]; then vehicle=custom; fi
-            export BTGA_REPLACEMENT_COMPONENTS=all
-            export BTGA_QUEUE_CAPTURE=1 BTGA_REPLACEMENT_DIAGNOSTICS=1
-            if [[ -f "$alpha_private/urban-texture-pack/rt64.json" ]]; then
-                export BTGA_TEXTURE_PACK="${BTGA_TEXTURE_PACK:-$alpha_private/urban-texture-pack}"
+        export BTGA_TEXTURE_PACK_ONLY=1
+        if [[ "$quality" == original ]]; then
+            unset BTGA_TEXTURE_PACK BTGA_REMASTER_MANIFEST
+        elif [[ -z "${BTGA_TEXTURE_PACK:-}" ]]; then
+            if [[ -f "$remaster_private/packs/$quality/rt64.json" ]]; then
+                export BTGA_TEXTURE_PACK="$remaster_private/packs/$quality"
+                export BTGA_REMASTER_MANIFEST="$remaster_private/reviews/$quality/transformations.json"
+            else
+                printf 'Using original textures. Prepare the %s pack with remaster-textures first.\n' "$quality"
             fi
         fi
-        printf 'Choose Campaign and start mission one. Press F9 in gameplay to start and stop the benchmark.\n'
+        printf 'Choose Campaign and start mission one. Press F9 once to arm the benchmark.\n'
         printf 'F8 toggles optional private texture capture. Session folder: %s\n' "$run"
-        exec python3 tools/modern_benchmark.py "$run" "$preset" "$vehicle" \
+        exec python3 tools/modern_benchmark.py "$run" "$preset" original \
             bash "$repo_root/tools/modernized_local.sh" play
+        ;;
+    prepare-remaster)
+        bash "$repo_root/tools/modernized_local.sh" build
+        exec bash "$repo_root/tools/modernized_local.sh" remaster-textures "${2:-remastered}"
+        ;;
+    remaster-textures)
+        quality="${2:-remastered}"
+        case "$quality" in
+            balanced|remastered|enhanced) ;;
+            *) printf 'Expected balanced, remastered or enhanced.\n' >&2; exit 2 ;;
+        esac
+        capture_roots=("$alpha_private/texture-capture")
+        for capture in "$remaster_private/texture-captures/"*/; do
+            if [[ -d "$capture" ]]; then capture_roots+=("$capture"); fi
+        done
+        options=()
+        if [[ -f "$remaster_private/texture-overrides.json" ]]; then
+            options+=(--overrides "$remaster_private/texture-overrides.json")
+        fi
+        output="$remaster_private/packs/$quality"
+        report="$remaster_private/reviews/$quality"
+        python3 tools/remaster_textures.py build "$output" "${capture_roots[@]}" --profile "$quality" \
+            --extracted "$private_root/extracted" --report-dir "$report" "${options[@]}"
+        python3 tools/remaster_textures.py validate "$output"
+        printf 'Private preview %s/review.html\n' "$report"
+        ;;
+    archive-remaster)
+        directory="$archive_root/12-technical-research/MOD-012"
+        if [[ -e "$directory" ]]; then
+            printf 'Versioned artwork archive already exists: %s\n' "$directory"
+            exit 0
+        fi
+        mkdir -p "$(dirname "$directory")"
+        stage="$(mktemp -d "${directory}.XXXXXX")"
+        mkdir "$stage/scout-v1" "$stage/tools"
+        cp assets/demo/scout-01.{glb,png,json} "$stage/scout-v1/"
+        cp -R assets/demo/scout-v2 assets/modernized "$stage/"
+        cp tools/create_demo_tank.py tools/create_scout_v2.py tools/create_cinder.py \
+            tools/convert_scout_vehicle.py tools/convert_vehicle_artwork.py tools/modern_textures.py \
+            tools/remaster_textures.py tools/n64_texture.py tools/modern_benchmark.py "$stage/tools/"
+        cp assets/profiles/m1a1.json COPYING PROJECT_HANDOFF.md docs/MOD-012-FAITHFUL-REMASTER.md "$stage/"
+        cp port/pc/recomp/patches/rt64-{modern-presentation,remaster}.patch "$stage/"
+        mv -T -n "$stage" "$directory"
+        printf '%s\n' "$directory"
         ;;
     texture-sheet)
         exec python3 tools/modern_textures.py sheet "$alpha_private/texture-capture" \
@@ -402,6 +450,7 @@ case "${1:-}" in
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
+        printf 'MOD-012 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], archive-remaster\n' >&2
         printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
         printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2

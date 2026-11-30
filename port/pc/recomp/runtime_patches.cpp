@@ -10,6 +10,7 @@
 #include <unordered_map>
 
 #include "recomp.h"
+#include "btga/campaign_presentation.hpp"
 #include "btga/gameplay_digest.hpp"
 #include "btga/model_capture.hpp"
 #include "btga/model_replacement.hpp"
@@ -25,6 +26,7 @@ bool online_simulation_frame_barrier();
 
 extern "C" void yield_self_1ms(std::uint8_t* rdram);
 extern "C" bool btga_extended_visibility_enabled();
+extern "C" bool btga_wide_world_visibility_enabled();
 extern "C" bool btga_independent_turret_enabled();
 extern "C" float btga_turret_stick_x(int player);
 extern "C" bool btga_turret_aim_active(int player);
@@ -36,6 +38,7 @@ extern "C" void func_8009C524(std::uint8_t* rdram, recomp_context* ctx);
 extern "C" void func_80092C38(std::uint8_t*, recomp_context*);
 extern "C" void func_800AE184(std::uint8_t*, recomp_context*);
 extern "C" void func_8007B0E4(std::uint8_t*, recomp_context*);
+extern "C" void func_800B0268(std::uint8_t*, recomp_context*);
 
 namespace {
 std::int32_t effects_master_requested = 0x7FFF;
@@ -47,6 +50,7 @@ struct OnlineClockSample {
 };
 
 thread_local OnlineClockSample online_clock_sample;
+thread_local bool drawing_wide_world = false;
 
 constexpr std::size_t n64_rdram_size = 8U * 1024U * 1024U;
 
@@ -461,14 +465,7 @@ extern "C" void btga_replay_probe_begin(std::uint8_t* rdram, recomp_context* ctx
     replay_probe.captured = true;
 }
 
-static std::atomic_uint32_t completed_game_updates{0};
-
-std::uint32_t btga_completed_game_updates() {
-    return completed_game_updates.load(std::memory_order_relaxed);
-}
-
 extern "C" void btga_replay_probe_end(std::uint8_t* rdram, recomp_context* ctx) {
-    completed_game_updates.fetch_add(1, std::memory_order_relaxed);
     btga_dedicated_tick_end(rdram, ctx);
     btga_dedicated_client_tick_end(rdram, ctx);
     if (replay_probe.replaying) {
@@ -519,6 +516,7 @@ extern "C" void btga_replay_probe_end(std::uint8_t* rdram, recomp_context* ctx) 
 
 extern "C" void btga_online_clock_begin(std::uint8_t* rdram, recomp_context*) {
     if (replay_probe.replaying) return;
+    btga::observe_guest_update({rdram, n64_rdram_size});
     if (!deterministic_network_clock_enabled()) return;
     // The legacy peer mode needs a frame rendezvous. Dedicated sessions are
     // already paced by canonical authority frames and must not enter the
@@ -584,6 +582,25 @@ void apply_audio_bus_volumes(std::uint8_t* rdram) {
     MEM_H(0, effects_master) = std::clamp(effects, 0, 0x7FFF);
     MEM_H(0, music_master) = std::clamp(music, 0, 0x7FFF);
 }
+}
+
+extern "C" int btga_draw_wide_world(std::uint8_t* rdram, recomp_context* ctx) {
+    if (drawing_wide_world || !btga_wide_world_visibility_enabled()) return 0;
+    btga::WideWorldView view{{rdram, n64_rdram_size}};
+    if (!view) return 0;
+    drawing_wide_world = true;
+    func_800B0268(rdram, ctx);
+    drawing_wide_world = false;
+    return 1;
+}
+
+extern "C" int btga_bound_wide_world_list(std::uint8_t* rdram, recomp_context* ctx) {
+    if (!drawing_wide_world) return 0;
+    std::uint32_t count = 0;
+    btga::collect_wide_world_objects({rdram, n64_rdram_size}, static_cast<std::uint32_t>(ctx->r4),
+                                    static_cast<std::uint32_t>(ctx->r5), count);
+    ctx->r2 = count;
+    return 1;
 }
 
 extern "C" void btga_shield_flash_step(std::uint8_t* rdram, recomp_context* ctx) {

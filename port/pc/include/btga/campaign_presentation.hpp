@@ -1,0 +1,41 @@
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <span>
+
+namespace btga {
+
+struct GuestTiming {
+    std::uint64_t updates = 0;
+    std::uint64_t active_updates = 0;
+    std::uint32_t game_clock_ticks = 0;
+    std::uint64_t world_draws = 0;
+    std::uint64_t visibility_cap_hits = 0;
+    bool active = false;
+    std::chrono::steady_clock::time_point observed{};
+};
+
+void observe_guest_update(std::span<const std::uint8_t> rdram);
+GuestTiming guest_timing();
+
+class WideWorldView {
+public:
+    explicit WideWorldView(std::span<std::uint8_t> rdram);
+    ~WideWorldView();
+    WideWorldView(const WideWorldView&) = delete;
+    WideWorldView& operator=(const WideWorldView&) = delete;
+    explicit operator bool() const { return !axes_.empty(); }
+
+private:
+    std::span<std::uint8_t> axes_;
+    std::array<std::uint32_t, 2> original_{};
+};
+
+// The stock collector has 300 candidate columns and its caller allocates 256
+// output slots. A wider view can expose more distinct objects in those columns.
+bool collect_wide_world_objects(std::span<std::uint8_t> rdram, std::uint32_t output,
+                                std::uint32_t view, std::uint32_t& count);
+
+} // namespace btga

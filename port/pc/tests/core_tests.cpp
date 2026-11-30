@@ -1879,6 +1879,8 @@ int main() {
     settings.presentation_filter = btga::PresentationFilter::Linear;
     settings.three_point_filtering = false;
     settings.color_grade = 0.75F;
+    settings.tonality = 0.25F;
+    settings.wide_world_visibility = true;
     settings.master_volume = 0.625F;
     settings.music_volume = 0.5F;
     settings.effects_volume = 0.75F;
@@ -1906,6 +1908,7 @@ int main() {
     CHECK(loaded.render_scale == 2.0F && loaded.antialiasing == 4);
     CHECK(loaded.presentation_filter == btga::PresentationFilter::Linear);
     CHECK(!loaded.three_point_filtering && loaded.color_grade == 0.75F);
+    CHECK(loaded.tonality == 0.25F && loaded.wide_world_visibility);
     CHECK(loaded.master_volume == 0.625F);
     CHECK(loaded.music_volume == 0.5F);
     CHECK(loaded.effects_volume == 0.75F);
