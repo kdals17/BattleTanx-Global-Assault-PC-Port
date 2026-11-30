@@ -216,6 +216,12 @@ bool btga::is_hull_draw(std::span<const std::uint8_t> memory, std::uint32_t mode
            word(memory, stack + 0x24) == 0;
 }
 
+std::optional<unsigned> btga::hull_tag_slot(std::uint32_t tag) {
+    const auto slot = tag == marker ? 1U : tag - 0x53303900U;
+    if (slot >= vehicle_components.size()) return std::nullopt;
+    return slot;
+}
+
 bool btga::neutral_hull_requested() {
     const char* path = std::getenv("BTGA_REPLACEMENT_HULL");
     const char* mode = std::getenv("BTGA_REPLACEMENT_MATERIAL");

@@ -11,21 +11,24 @@ diagnostics_root="${BTGA_DIAGNOSTICS_ROOT:-$project_root/diagnostics}"
 rom_path="${BTGA_ROM:-$HOME/Downloads/BattleTanx - Global Assault (USA).z64}"
 mapping_path="${BTGA_CONTROLLER_MAPPING_FILE:-$project_root/evaluation/wootbeer/BattleTanxGARecompiled-0.1.13-linux-x86_64/assets/gamecontrollerdb.txt}"
 blender_command=(flatpak run org.blender.Blender)
+if command -v blender >/dev/null 2>&1; then blender_command=(blender); fi
 alpha_private="$private_root/MOD-011"
 prior_private="$private_root/MOD-012"
 advanced_private="$private_root/MOD-013"
 remaster_private="$private_root/MOD-014"
 slice_private="$private_root/MOD-015"
+geometry_private="$private_root/MOD-016"
 
 select_profile() {
     case "$1" in
+        geometry) preset=geometry; native_preset=vertical-slice; quality=geometry ;;
         slice|vertical-slice) preset=slice; native_preset=vertical-slice; quality=vertical-slice ;;
         remastered|modern) preset=remastered; native_preset=material-remastered; quality=material-remastered ;;
         ultra) preset=ultra; native_preset=ultra; quality=ultra ;;
         conservative|enhanced) preset=conservative; native_preset=enhanced; quality=enhanced ;;
         performance|balanced) preset=performance; native_preset=performance; quality=balanced ;;
         original) preset=original; native_preset=original; quality=original ;;
-        *) printf 'Expected slice, remastered, ultra, conservative, performance or original.\n' >&2; exit 2 ;;
+        *) printf 'Expected geometry, slice, remastered, ultra, conservative, performance or original.\n' >&2; exit 2 ;;
     esac
     profile="$preset"
     neural_directory="${BTGA_REALESRGAN_ROOT:-}"
@@ -39,6 +42,7 @@ select_profile() {
     if [[ -n "$neural_directory" ]]; then profile="$profile-ai"; fi
     local revision="$remaster_private"
     if [[ "$preset" == slice ]]; then revision="$slice_private"; fi
+    if [[ "$preset" == geometry ]]; then revision="$geometry_private"; fi
     output="$revision/packs/$profile"
     report="$revision/reviews/$profile"
 }
@@ -51,9 +55,9 @@ resolve_pack() {
         local manifest="${BTGA_REMASTER_MANIFEST:-}"
         report="${manifest%/transformations.json}"
         profile=override
-    elif [[ ! -f "$output/rt64.json" && "$preset" == slice ]]; then
+    elif [[ ! -f "$output/rt64.json" && ( "$preset" == slice || "$preset" == geometry ) ]]; then
         local previous=remastered
-        if [[ "$profile" == slice-ai ||
+        if [[ "$profile" == *-ai ||
               ! -f "$remaster_private/packs/$previous/rt64.json" ]]; then previous=remastered-ai; fi
         if [[ -f "$remaster_private/packs/$previous/rt64.json" ]]; then
             output="$remaster_private/packs/$previous"
@@ -78,27 +82,27 @@ resolve_pack() {
 cd "$repo_root"
 case "${1:-}" in
     sync)
-        if [[ "$(git branch --show-current)" != feature/mod-015-vertical-slice-remaster ]]; then
-            printf 'Switch to feature/mod-015-vertical-slice-remaster before syncing.\n' >&2
+        if [[ "$(git branch --show-current)" != feature/mod-016-geometry-modernization ]]; then
+            printf 'Switch to feature/mod-016-geometry-modernization before syncing.\n' >&2
             exit 1
         fi
-        git fetch origin feature/mod-015-vertical-slice-remaster
+        git fetch origin feature/mod-016-geometry-modernization
         git merge --ff-only FETCH_HEAD
         ;;
     play-remastered|play-modern)
-        select_profile "${2:-slice}"
+        select_profile "${2:-geometry}"
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
         mkdir -p "$diagnostics_root"
-        run="$(mktemp -d "$diagnostics_root/MOD-015-$preset.XXXXXX")"
+        run="$(mktemp -d "$diagnostics_root/MOD-016-$preset.XXXXXX")"
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
             BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
             BTGA_MODEL_CAPTURE_PATH
         export BTGA_PRESENTATION_PRESET="$native_preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
-        export BTGA_BENCHMARK_LABEL=MOD-015
-        export BTGA_PRIVATE_TEXTURE_DUMP="$slice_private/texture-captures/${run##*/}"
-        export BTGA_TEXTURE_USAGE_PATH="$slice_private/texture-usage/${run##*/}.json"
+        export BTGA_BENCHMARK_LABEL=MOD-016
+        export BTGA_PRIVATE_TEXTURE_DUMP="$geometry_private/texture-captures/${run##*/}"
+        export BTGA_TEXTURE_USAGE_PATH="$geometry_private/texture-usage/${run##*/}.json"
         export BTGA_BENCHMARK_SECONDS="${BTGA_BENCHMARK_SECONDS:-60}"
         if [[ ! "$BTGA_BENCHMARK_SECONDS" =~ ^(0|[1-9][0-9]{0,3})$ ]] || (( BTGA_BENCHMARK_SECONDS > 3600 )); then
             printf 'BTGA_BENCHMARK_SECONDS must be between 0 and 3600.\n' >&2
@@ -109,6 +113,21 @@ case "${1:-}" in
         export MANGOHUD_CONFIG="${MANGOHUD_CONFIG:+$MANGOHUD_CONFIG,}fps_limit=0,permit_upload=0"
         export BTGA_QUEUE_CAPTURE=0 BTGA_REPLACEMENT_DIAGNOSTICS=0
         export BTGA_TEXTURE_PACK_ONLY=1
+        vehicle="${3:-original}"
+        if [[ "$quality" == original && "$vehicle" != original ]]; then
+            printf 'Choose the geometry preset for a vehicle showcase.\n' >&2
+            exit 2
+        fi
+        case "$vehicle" in
+            original) ;;
+            breakwater) export BTGA_REPLACEMENT_VEHICLE="$repo_root/assets/modernized/breakwater-native" ;;
+            imported) export BTGA_REPLACEMENT_VEHICLE="${BTGA_ARTWORK_PACKAGE:-$project_root/independent-art/imported/current}" ;;
+            *) printf 'Expected original, breakwater or imported vehicle.\n' >&2; exit 2 ;;
+        esac
+        if [[ "$vehicle" != original ]]; then
+            build-pc-rt64/BattleTanxGA --validate-vehicle "$BTGA_REPLACEMENT_VEHICLE"
+            export BTGA_REPLACEMENT_MATERIAL=neutral BTGA_REPLACEMENT_COMPONENTS=all
+        fi
         resolve_pack
         if [[ "$quality" == original ]]; then
             unset BTGA_TEXTURE_PACK BTGA_REMASTER_MANIFEST
@@ -127,46 +146,54 @@ case "${1:-}" in
             printf 'Fixed duration is %s seconds. Keep playing until the terminal reports automatic completion.\n' "$BTGA_BENCHMARK_SECONDS"
         fi
         printf 'F8 toggles private texture capture. Session folder: %s\n' "$run"
-        exec python3 tools/modern_benchmark.py "$run" "$preset" original \
+        exec python3 tools/modern_benchmark.py "$run" "$preset" "$vehicle" \
             bash "$repo_root/tools/modernized_local.sh" play
         ;;
     prepare-remaster)
         bash "$repo_root/tools/modernized_local.sh" build
-        exec bash "$repo_root/tools/modernized_local.sh" remaster-textures "${2:-slice}" --allow-no-capture
+        exec bash "$repo_root/tools/modernized_local.sh" remaster-textures "${2:-geometry}" --allow-no-capture
         ;;
     remaster-textures)
-        select_profile "${2:-slice}"
+        select_profile "${2:-geometry}"
         capture_roots=("$alpha_private/texture-capture")
         for capture in "$prior_private/texture-captures/"*/ "$advanced_private/texture-captures/"*/ \
-                       "$remaster_private/texture-captures/"*/ "$slice_private/texture-captures/"*/; do
+                       "$remaster_private/texture-captures/"*/ "$slice_private/texture-captures/"*/ "$geometry_private/texture-captures/"*/; do
             if [[ -d "$capture" ]]; then capture_roots+=("$capture"); fi
         done
-        if [[ "$preset" == slice && "${3:-}" == --allow-no-capture ]]; then
+        if [[ ( "$preset" == slice || "$preset" == geometry ) && "${3:-}" == --allow-no-capture ]]; then
             has_capture=false
             for capture in "${capture_roots[@]}"; do
                 if compgen -G "$capture/*.v5.tile.json" >/dev/null; then has_capture=true; break; fi
             done
             if [[ "$has_capture" == false ]]; then
-                printf 'Native build ready. Play the slice and capture private materials with F8.\n'
+                printf 'Native build ready. Play %s and capture private materials with F8.\n' "$preset"
                 exit 0
             fi
         fi
         options=()
         for usage in "$prior_private/texture-usage/"*.json "$advanced_private/texture-usage/"*.json \
-                     "$remaster_private/texture-usage/"*.json "$slice_private/texture-usage/"*.json; do
+                     "$remaster_private/texture-usage/"*.json "$slice_private/texture-usage/"*.json "$geometry_private/texture-usage/"*.json; do
             if [[ -f "$usage" ]]; then options+=(--usage "$usage"); fi
         done
-        for revision in "$slice_private" "$remaster_private" "$advanced_private" "$prior_private"; do
-            if [[ -f "$revision/texture-overrides.json" ]]; then
-                if [[ "$revision" == "$slice_private" && "$preset" != slice ]]; then continue; fi
-                if [[ "$revision" == "$remaster_private" && "$quality" != material-remastered &&
-                      "$quality" != ultra && "$quality" != vertical-slice ]]; then
-                    continue
+        if [[ "$preset" == geometry ]]; then
+            for revision in "$prior_private" "$advanced_private" "$remaster_private" "$slice_private" "$geometry_private"; do
+                if [[ -f "$revision/texture-overrides.json" ]]; then
+                    options+=(--overrides "$revision/texture-overrides.json")
                 fi
-                options+=(--overrides "$revision/texture-overrides.json")
-                break
-            fi
-        done
+            done
+        else
+            for revision in "$slice_private" "$remaster_private" "$advanced_private" "$prior_private"; do
+                if [[ -f "$revision/texture-overrides.json" ]]; then
+                    if [[ "$revision" == "$slice_private" && "$preset" != slice ]]; then continue; fi
+                    if [[ "$revision" == "$remaster_private" && "$quality" != material-remastered &&
+                          "$quality" != ultra && "$quality" != vertical-slice ]]; then
+                        continue
+                    fi
+                    options+=(--overrides "$revision/texture-overrides.json")
+                    break
+                fi
+            done
+        fi
         if [[ -n "$neural_directory" ]]; then options+=(--neural-directory "$neural_directory"); fi
         python3 tools/remaster_textures.py build "$output" "${capture_roots[@]}" --profile "$quality" \
             --extracted "$private_root/extracted" --report-dir "$report" "${options[@]}" \
@@ -174,8 +201,11 @@ case "${1:-}" in
         python3 tools/remaster_textures.py validate "$output"
         env -u BTGA_TEXTURE_PACK -u BTGA_REMASTER_MANIFEST bash "$repo_root/tools/modernized_local.sh" remaster-stats "$preset"
         ;;
+    set-material)
+        exec python3 tools/remaster_textures.py set-material "$geometry_private/texture-overrides.json" "${2:-}" "${3:-}"
+        ;;
     remaster-review|remaster-stats)
-        select_profile "${2:-slice}"
+        select_profile "${2:-geometry}"
         resolve_pack
         if [[ "$preset" == original ]]; then
             printf 'Original profile · stock artwork.\n'
@@ -294,6 +324,21 @@ case "${1:-}" in
             --python "$repo_root/tools/convert_vehicle_artwork.py" -- "$source_glb" \
             --profile "$profile" --calibration "${5:-$repo_root/assets/profiles/m1a1.json}" \
             --output "${4:-$project_root/independent-art/scout-v2-$profile}"
+        ;;
+    prepare-artwork)
+        exec build-pc-rt64/BattleTanxGA --validate-vehicle "$repo_root/assets/modernized/breakwater-native"
+        ;;
+    import-artwork)
+        if [[ -z "${2:-}" ]]; then
+            printf 'Usage: import-artwork FILE.glb [ROLES.json] [CACHE_DIRECTORY]\n' >&2
+            exit 2
+        fi
+        import_map=()
+        if [[ -n "${3:-}" ]]; then import_map=(--map "$3"); fi
+        exec "${blender_command[@]}" --background --python-exit-code 1 \
+            --python "$repo_root/tools/import_vehicle_artwork.py" -- "$2" \
+            --calibration "$repo_root/assets/profiles/m1a1.json" \
+            --output "${4:-$project_root/independent-art/imported}" "${import_map[@]}"
         ;;
     validate-artwork)
         exec ./build-pc-rt64/BattleTanxGA --validate-vehicle "${2:-assets/demo/scout-v2-enhanced}"
@@ -517,10 +562,14 @@ case "${1:-}" in
         fi
         if [[ ! -f port/pc/recomp/generated/btga.toml.sha256 ]] || \
            [[ "$(sha256sum port/pc/recomp/btga.toml | cut -d' ' -f1)" != "$(cat port/pc/recomp/generated/btga.toml.sha256)" ]]; then
-            bash port/pc/recomp/prepare.sh
+            BTGA_ROM="$rom_path" bash port/pc/recomp/prepare.sh
         fi
-        if [[ "$1" == build-debug ]]; then
-            cmake -S port/pc -B build-pc-rt64 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+        build_type=Release
+        if [[ "$1" == build-debug ]]; then build_type=RelWithDebInfo; fi
+        if [[ ! -f build-pc-rt64/CMakeCache.txt || "$1" == build-debug ]]; then
+            cmake -S port/pc -B build-pc-rt64 -G Ninja -DCMAKE_BUILD_TYPE="$build_type" \
+                -DBTGA_BUILD_RECOMP=ON -DBTGA_BUILD_RUNTIME_PROBE=ON -DBTGA_BUILD_RT64=ON \
+                -DBTGA_RT64_ROOT="${RT64_ROOT:-$repo_root/.deps/rt64}"
         fi
         cmake --build build-pc-rt64 --target btga_runtime_probe --parallel 4
         ;;
@@ -561,9 +610,9 @@ case "${1:-}" in
         cp -u docs/MOD-001-CLOSEOUT.md "$archive_root/13-handoff-documents/"
         ;;
     *)
-        printf 'MOD-015 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], remaster-review [PROFILE], remaster-stats [PROFILE], archive-remaster\n' >&2
+        printf 'MOD-016 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], remaster-review [PROFILE], remaster-stats [PROFILE], archive-remaster\n' >&2
         printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
-        printf 'Usage: %s {sync|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
+        printf 'Usage: %s {sync|prepare-remaster [PROFILE]|play-remastered [PROFILE] [ART]|remaster-textures [PROFILE]|remaster-stats [PROFILE]|remaster-review [PROFILE]|set-material HASH MATERIAL|prepare-artwork|import-artwork FILE.glb [ROLES.json] [CACHE_DIRECTORY]|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2
         ;;
 esac

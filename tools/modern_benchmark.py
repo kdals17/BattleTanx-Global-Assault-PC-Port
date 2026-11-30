@@ -77,6 +77,10 @@ def collect(output, launch):
     return process.returncode if process.returncode >= 0 else 128 - process.returncode
 
 
+VEHICLE_COMPONENTS = ("turret", "hull", "left_track", "right_track")
+AUTHORED_COLUMNS = tuple(f"authored_{part}" for part in VEHICLE_COMPONENTS)
+
+
 def rows(path, columns):
     if not path.is_file():
         return []
@@ -87,7 +91,8 @@ def rows(path, columns):
                             "visibility_cap_hits", "resident_dds", "consumed_hashes")
         fields = set(reader.fieldnames or ())
         extension = campaign_columns if set(campaign_columns) <= fields else ()
-        extension += tuple(name for name in ("guest_clock_rate_hz", "mission_one") if name in fields)
+        extension += tuple(name for name in ("guest_clock_rate_hz", "mission_one", "peripheral_vehicle_draws",
+                                               "peripheral_other_draws", *AUTHORED_COLUMNS) if name in fields)
         for row in reader:
             try:
                 parsed.append({key: int(row[key]) for key in (*columns, *extension)})
@@ -142,6 +147,13 @@ def describe_frames(frames):
             "peak_resident_replacement_files": max(f["resident_dds"] for f in visible),
             "distinct_replacement_hashes_used_this_launch": max(f["consumed_hashes"] for f in visible),
         })
+        for name in ("peripheral_vehicle_draws", "peripheral_other_draws"):
+            if name in first:
+                summary[name] = last[name] - first[name]
+        if all(name in first for name in AUTHORED_COLUMNS):
+            summary["rt64_authored_triangles"] = {
+                part: last[name] - first[name] for part, name in zip(VEHICLE_COMPONENTS, AUTHORED_COLUMNS)
+            }
         if "mission_one" in first:
             summary["mission_one_present_percent"] = round(100 * sum(f["mission_one"] for f in visible) / len(visible), 2)
         divisors = {f.get("guest_clock_rate_hz") for f in visible if f.get("guest_clock_rate_hz")}
@@ -271,7 +283,7 @@ def bundle(directory, preset, vehicle, status):
                "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     label = os.environ.get("BTGA_BENCHMARK_LABEL", "")
-    if label not in {"MOD-014", "MOD-015"}:
+    if label not in {"MOD-014", "MOD-015", "MOD-016"}:
         label = "MOD-013"
     lines = [f"{label} · {preset} · process exit {status}"]
     if bounds:
@@ -318,8 +330,8 @@ def bundle(directory, preset, vehicle, status):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("preset", choices=("modern", "slice", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
-    parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original"))
+    parser.add_argument("preset", choices=("modern", "geometry", "slice", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
+    parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original", "breakwater", "imported"))
     parser.add_argument("launch", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if not args.launch:

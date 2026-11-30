@@ -90,10 +90,27 @@ def role(name, profile):
     return None
 
 
-def export(glb, calibration, profile, output):
+def image_sampler(material):
+    if not material or not material.use_nodes:
+        return None
+    shader = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if not shader or not shader.inputs["Base Color"].is_linked:
+        return None
+    node = shader.inputs["Base Color"].links[0].from_node
+    return node.image if node.type == "TEX_IMAGE" else None
+
+
+def linear_rgb(color, bits):
+    return tuple(round((2**bits - 1) * min(max(float(channel), 0), 1)**(1/2.2)) * 255 // (2**bits - 1)
+                 for channel in color)
+
+
+def export(glb, calibration, profile, output, prepare=None, sample_textures=False):
     import bpy
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(glb.resolve()))
+    if prepare:
+        prepare()
     groups = {name: ([], [], set()) for name in SLOTS}
     warnings = set()
     bases = {}
@@ -107,17 +124,31 @@ def export(glb, calibration, profile, output):
         obj.data.calc_loop_triangles()
         verts, faces, materials = groups[component]
         reverse = obj.matrix_world.determinant() < 0
+        layers = obj.data.uv_layers.active
         for tri in obj.data.loop_triangles:
             material = obj.data.materials[tri.material_index] if obj.data.materials else None
             color = material.diffuse_color[:3] if material else (0.6, 0.6, 0.6)
             if material:
                 materials.add(material.name)
                 if material.use_nodes and any(n.type == "TEX_IMAGE" for n in material.node_tree.nodes):
-                    warnings.add("Native maps use base color only; image textures were omitted")
+                    if not sample_textures:
+                        warnings.add("Native maps use base color only; image textures were omitted")
                 shader = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if material.use_nodes else None
                 if shader is not None:
                     color = shader.inputs["Base Color"].default_value[:3]
-            rgb = tuple(round(255 * min(max(float(c), 0), 1)**(1/2.2)) for c in color)
+            image = image_sampler(material) if sample_textures else None
+            if image:
+                if layers is None or not all(image.size) or len(image.pixels) < image.size[0] * image.size[1] * 4:
+                    raise ValueError(f"{obj.name}: image needs a usable UV map and embedded pixels")
+                uvs = [layers.data[i].uv for i in tri.loops]
+                if not all(math.isfinite(c) for uv in uvs for c in uv):
+                    raise ValueError(f"{obj.name}: non-finite UV coordinate")
+                u, v = (sum(uv[axis] for uv in uvs) / 3 % 1.0 for axis in range(2))
+                width, height = image.size
+                index = 4 * (int(v * height) * width + int(u * width))
+                color = image.pixels[index:index + 3]
+                warnings.add("Embedded base-color images sampled into opaque RGB; native textures remain off")
+            rgb = linear_rgb(color, 4 if image else 8)
             order = tuple(tri.vertices)[::-1] if reverse else tri.vertices
             faces.append(tuple(range(len(verts), len(verts) + 3)))
             verts.extend((points[i], rgb) for i in order)
@@ -130,6 +161,8 @@ def export(glb, calibration, profile, output):
     tracks = bases["left_track"] + bases["right_track"]
     sx = calibration["track_outer_x"] / max(abs(x) for x, _, _ in tracks)
     low_z, high_z = min(p[2] for p in tracks), max(p[2] for p in tracks)
+    if high_z - low_z < 1e-5:
+        raise ValueError("Track groups have no usable fore-aft extent")
     sz = calibration["track_length"] / (high_z - low_z)
     shift = calibration["track_z_center"] - sz * (low_z + high_z) / 2
     result = {}
@@ -137,6 +170,8 @@ def export(glb, calibration, profile, output):
         low, high = calibration["vertical"][component]
         low_y = min(p[1] for p, _ in verts)
         high_y = max(p[1] for p, _ in verts)
+        if high_y - low_y < 1e-5:
+            raise ValueError(f"{component}: no usable vertical extent")
         sy = (high - low) / (high_y - low_y)
         if component == "turret":
             extent = max(p[2] - pz for p, _ in verts)

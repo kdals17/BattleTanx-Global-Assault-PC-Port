@@ -144,6 +144,27 @@ class MaterialRemasterTests(unittest.TestCase):
                                        usage_paths=[usage], sheet=False)
             self.assertEqual((second["generated"], second["reused"]), (0, 2))
 
+    def test_combined_profile_restores_shared_coverage_without_treating_ui(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sources = {name: demo.source_art(name) for name in ("asphalt", "grass", "decal")}
+            keys = {name: f"{i:016x}" for i, name in enumerate(sources, 1)}
+            captured, usage, _ = demo.make_capture(root, sources, keys)
+            evidence = json.loads(usage.read_text())
+            evidence["textures"][keys["asphalt"]] = {"opaque_world": 10380, "other_world": 3607, "screen": 28}
+            evidence["textures"][keys["decal"]] = {"screen": 1000}
+            usage.write_text(json.dumps(evidence))
+            base = remaster.generate([captured], None, root / "slice", "vertical-slice",
+                                     usage_paths=[usage], sheet=False)
+            pack = root / "geometry"
+            result = remaster.generate([captured], None, pack, "geometry", usage_paths=[usage], sheet=False)
+            self.assertGreater(result["enhanced_hashes"], base["enhanced_hashes"])
+            report = json.loads((pack / "transformations.json").read_text())["textures"]
+            self.assertEqual(report[keys["asphalt"]]["method"], "shared")
+            self.assertEqual(report[keys["asphalt"]]["output_size"], [64, 64])
+            self.assertEqual(report[keys["decal"]]["status"], "skipped")
+            self.assertEqual(report[keys["grass"]]["category"], "grass")
+
     def test_pack_expansion_cache_aggregate_and_original(self):
         class Backend:
             error = ""

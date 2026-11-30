@@ -316,6 +316,7 @@ func = "func_800AA664"
 before_vram = 0x800AA664
 text = """
     { extern void btga_visibility_mod_step(uint8_t *rdram, recomp_context *ctx); btga_visibility_mod_step(rdram, ctx); }
+    { extern int btga_recover_peripheral_draw(uint8_t *rdram, recomp_context *ctx, int footprint); if (btga_recover_peripheral_draw(rdram, ctx, 0)) return; }
 """
 
 [[patches.hook]]
@@ -339,4 +340,55 @@ func = "func_800ABE6C"
 before_vram = 0x800ABE6C
 text = """
     { extern int btga_bound_wide_world_list(uint8_t *rdram, recomp_context *ctx); if (btga_bound_wide_world_list(rdram, ctx)) return; }
+"""
+
+# Scope the 16:9 footprint and radius recovery to known render routines.
+# Shared simulation, spawn and audio callers use the unmodified guest predicate.
+[[patches.hook]]
+func = "func_800AA8A8"
+before_vram = 0x800AA8A8
+text = """
+    { extern int btga_recover_peripheral_draw(uint8_t *rdram, recomp_context *ctx, int footprint); if (btga_recover_peripheral_draw(rdram, ctx, 1)) return; }
+"""
+
+[[patches.hook]]
+func = "func_800D8088"
+before_vram = 0x800D8088
+text = """
+    { extern int btga_run_peripheral_draw(uint8_t *rdram, recomp_context *ctx, unsigned entry); if (btga_run_peripheral_draw(rdram, ctx, 0)) return; }
+"""
+
+[[patches.hook]]
+func = "func_800D8A80"
+before_vram = 0x800D8A80
+text = """
+    { extern int btga_run_peripheral_draw(uint8_t *rdram, recomp_context *ctx, unsigned entry); if (btga_run_peripheral_draw(rdram, ctx, 1)) return; }
+"""
+
+[[patches.hook]]
+func = "func_800DC214"
+before_vram = 0x800DC214
+text = """
+    { extern int btga_run_peripheral_draw(uint8_t *rdram, recomp_context *ctx, unsigned entry); if (btga_run_peripheral_draw(rdram, ctx, 2)) return; }
+"""
+
+[[patches.hook]]
+func = "func_800ECEBC"
+before_vram = 0x800ECEBC
+text = """
+    { extern int btga_run_peripheral_draw(uint8_t *rdram, recomp_context *ctx, unsigned entry); if (btga_run_peripheral_draw(rdram, ctx, 3)) return; }
+"""
+
+[[patches.hook]]
+func = "func_800F7F84"
+before_vram = 0x800F7F84
+text = """
+    { extern int btga_run_peripheral_draw(uint8_t *rdram, recomp_context *ctx, unsigned entry); if (btga_run_peripheral_draw(rdram, ctx, 4)) return; }
+"""
+
+[[patches.hook]]
+func = "func_800A5858"
+before_vram = 0x800A5858
+text = """
+    { extern int btga_run_peripheral_draw(uint8_t *rdram, recomp_context *ctx, unsigned entry); if (btga_run_peripheral_draw(rdram, ctx, 5)) return; }
 """

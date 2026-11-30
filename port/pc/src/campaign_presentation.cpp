@@ -23,6 +23,8 @@ constexpr std::size_t game_mode = 0x2195DC;
 constexpr std::size_t campaign_index = 0x3A8310;
 constexpr std::size_t campaign_entries = 0x1254C0;
 constexpr std::uint32_t first_mission_config = 0x80124B80;
+constexpr std::size_t view_distance = 0x23A060;
+constexpr float wide_lateral = 0.75F;
 constexpr std::size_t visibility_columns = 0x237180;
 constexpr std::size_t column_count = 3 * 100;
 constexpr std::size_t column_size = 8;
@@ -43,6 +45,52 @@ bool active_gameplay(std::span<const std::uint8_t> rdram) {
            load_word(rdram, world) != 0 && rdram[humans ^ 3] != 0 &&
            load_word(rdram, game_mode) == 1 && load_word(rdram, update_mode) == 3 &&
            load_word(rdram, camera_mode) != 10; // Scripted sequence camera.
+}
+
+float load_float(std::span<const std::uint8_t> memory, std::size_t offset) {
+    return std::bit_cast<float>(load_word(memory, offset));
+}
+
+bool is_drive_view(std::span<const std::uint8_t> memory) {
+    return active_gameplay(memory) && memory[humans ^ 3] == 1 && memory[players ^ 3] == 1 &&
+           memory[(first_view + 0x24) ^ 3] == 0;
+}
+
+bool eligible_peripheral_view(std::span<const std::uint8_t> memory, std::uint32_t view, unsigned kind) {
+    return view == 0x80000000U + first_view && is_drive_view(memory) &&
+           memory[(first_view + 0x25) ^ 3] == kind;
+}
+
+std::array<float, 2> to_view(std::span<const std::uint8_t> memory, float x, float y) {
+    x += load_float(memory, first_view + 0x18);
+    y += load_float(memory, first_view + 0x1C);
+    return {load_float(memory, first_view + 0x10) * x - load_float(memory, first_view + 0x14) * y,
+            load_float(memory, first_view + 0x08) * y + load_float(memory, first_view + 0x0C) * x};
+}
+
+// The retail footprint test first checks corners and then tests edges which
+// cross a side plane. Keep those boundary rules and scale only lateral X.
+bool overlaps_view(const std::array<std::array<float, 2>, 4>& points, float scale) {
+    std::array<unsigned, 4> codes{};
+    unsigned common = 7;
+    for (unsigned i = 0; i < points.size(); ++i) {
+        const auto [lateral, depth] = points[i];
+        const float side = lateral * scale;
+        if (depth >= 0.0F && std::abs(side) < depth) return true;
+        codes[i] = (side > 0.0F ? 1U : 2U) | (depth < 0.0F ? 4U : 0U);
+        common &= codes[i];
+    }
+    if (common) return false;
+    for (unsigned i = 0; i < points.size(); ++i) {
+        const auto next = (i + 1) % points.size();
+        if ((codes[i] | codes[next]) == 3) return true;
+        if ((codes[i] ^ codes[next]) == 7) {
+            const auto [x, y] = points[i];
+            const auto [nx, ny] = points[next];
+            if (-x / (nx - x) * (ny - y) + y > 0.0F) return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -70,9 +118,43 @@ GuestTiming guest_timing() {
     return timing;
 }
 
+bool recover_peripheral_radius(std::span<const std::uint8_t> memory, std::uint32_t view,
+                               float x, float y, float radius, unsigned kind) {
+    if (memory.size() < view_distance + 4 || !eligible_peripheral_view(memory, view, kind) ||
+        !std::isfinite(radius) || radius < 0.0F) return false;
+    const auto dx = std::abs(load_float(memory, first_view) - x);
+    const auto dy = std::abs(load_float(memory, first_view + 4) - y);
+    const float limit = static_cast<float>(std::bit_cast<std::int32_t>(load_word(memory, view_distance)));
+    if (std::max(dx, dy) + std::min(dx, dy) * 3.0F / 8.0F > limit + radius) return false;
+    const auto [lateral, depth] = to_view(memory, x, y);
+    const auto margin = radius * 1.5;
+    const auto side = std::abs(lateral);
+    return depth + margin > 0.0 && side - margin >= depth && side * wide_lateral - margin < depth;
+}
+
+bool recover_peripheral_footprint(std::span<const std::uint8_t> memory, std::uint32_t view,
+                                  std::uint32_t points, unsigned kind) {
+    if (!eligible_peripheral_view(memory, view, kind) || points < 0x80000000U || (points & 3))
+        return false;
+    const std::size_t offset = points - 0x80000000U;
+    if (offset > memory.size() || memory.size() - offset < 32) return false;
+    std::array<std::array<float, 2>, 4> projected{};
+    for (unsigned i = 0; i < projected.size(); ++i) {
+        projected[i] = to_view(memory, load_float(memory, offset + i * 8),
+                               load_float(memory, offset + i * 8 + 4));
+        if (!std::isfinite(projected[i][0]) || !std::isfinite(projected[i][1])) return false;
+    }
+    return overlaps_view(projected, wide_lateral) && !overlaps_view(projected, 1.0F);
+}
+
+void note_peripheral_draw(bool vehicle) {
+    const std::lock_guard lock(timing_mutex);
+    if (vehicle) ++timing.peripheral_vehicle_draws;
+    else ++timing.peripheral_other_draws;
+}
+
 WideWorldView::WideWorldView(std::span<std::uint8_t> rdram) {
-    if (!active_gameplay(rdram) || rdram[humans ^ 3] != 1 || rdram[players ^ 3] != 1 ||
-        rdram[(first_view + 0x24) ^ 3] != 0) return;
+    if (!is_drive_view(rdram)) return;
     const auto x = load_word(rdram, first_view + 0x10);
     const auto y = load_word(rdram, first_view + 0x14);
     const float ax = std::bit_cast<float>(x);
@@ -82,7 +164,7 @@ WideWorldView::WideWorldView(std::span<std::uint8_t> rdram) {
     // projection by (4/3)/(16/9) so its limits match the RT64 side planes.
     original_ = {x, y};
     axes_ = rdram.subspan(first_view + 0x10, sizeof(original_));
-    const std::array scaled{ax * 0.75F, ay * 0.75F};
+    const std::array scaled{ax * wide_lateral, ay * wide_lateral};
     std::memcpy(axes_.data(), scaled.data(), sizeof(scaled));
     const std::lock_guard lock(timing_mutex);
     ++timing.world_draws;

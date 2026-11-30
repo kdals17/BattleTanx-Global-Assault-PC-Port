@@ -31,9 +31,9 @@ PROFILES = {
     "original": (1, 256, 0), "balanced": (2, 256, 48),
     "remastered": (4, 512, 128), "enhanced": (8, 768, 192),
     "material-remastered": (4, 384, 128), "ultra": (6, 512, 192),
-    "vertical-slice": (6, 384, 128),
+    "vertical-slice": (6, 384, 128), "geometry": (4, 384, 128),
 }
-MATERIAL_PROFILES = {"material-remastered", "ultra", "vertical-slice"}
+MATERIAL_PROFILES = {"material-remastered", "ultra", "vertical-slice", "geometry"}
 USAGE_KINDS = ("opaque_world", "other_world", "screen", "alpha_test_world", "decal_world")
 MiB = 1024 * 1024
 MAX_SOURCES = 8192
@@ -362,8 +362,11 @@ def material_enhance(tile, factor, method, quality, material=None, backend=None,
         seed = int(tile.digest[:16], 16)
         strength = (1.55 if quality == "ultra" else 1.0) * detail_strength
         high = add_detail(high, material, tile.sampler, tile.mirror, seed, strength)
-        if quality == "vertical-slice":
-            high = apply_finish(high, material, tile.sampler, tile.mirror, seed, detail_strength)
+        if quality in {"vertical-slice", "geometry"}:
+            finish_strength = detail_strength
+            if quality == "geometry" and material in {"industrial", "painted-metal"}:
+                finish_strength *= 0.6
+            high = apply_finish(high, material, tile.sampler, tile.mirror, seed, finish_strength)
     return high
 
 
@@ -594,6 +597,8 @@ def generate_locked(roots, extracted, output, quality, overrides, sheet, report_
             elif (method == "material" and not tile.provenance and key not in overrides and
                   tile.usage["opaque_world"] < 8):
                 method, reason = "skip", "vertical slice finish needs world-use evidence"
+        if quality == "geometry" and tile.usage["screen"] and method not in {"skip", "shared"}:
+            method, reason = "skip", "geometry profile only applies the safe shared upscale to screen-used artwork"
         if material_pipeline and method == "material" and tile.usage["screen"]:
             method, reason = "skip", "material recipe would also modify screen draws"
         if not opaque and method in {"detail", "conservative", "material"}:
@@ -702,7 +707,7 @@ def generate_locked(roots, extracted, output, quality, overrides, sheet, report_
         entry.update(status="enhanced", method=method, output_size=size, file=name,
                      dds_sha256=checksums[name], deduplicated=duplicate, reconstruction=mode,
                      processing=treatment, cache="deduplicated" if duplicate else "reused" if cached else "generated",
-                     recipe_description=(FINISHES[material][3] if quality == "vertical-slice" and material in FINISHES
+                     recipe_description=(FINISHES[material][3] if quality in {"vertical-slice", "geometry"} and material in FINISHES
                                          else RECIPES[material].description if material else ""),
                      detail_strength=detail_strength if material else 0,
                      neural_strength=neural_strength if reconstructor else 0)
@@ -750,6 +755,13 @@ def generate_locked(roots, extracted, output, quality, overrides, sheet, report_
     return counts
 
 
+def read_overrides(path):
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("Overrides must be an object keyed by RT64 hash")
+    return data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(required=True, dest="command")
@@ -762,23 +774,39 @@ def main():
     build.add_argument("--neural-directory", type=Path)
     build.add_argument("--detail-strength", type=float, default=1.0)
     build.add_argument("--neural-strength", type=float, default=1.0)
-    build.add_argument("--overrides", type=Path)
+    build.add_argument("--overrides", type=Path, action="append", default=[])
     build.add_argument("--report-dir", type=Path)
     build.add_argument("--no-sheet", action="store_true")
     validate = sub.add_parser("validate")
     validate.add_argument("output", type=Path)
+    correct = sub.add_parser("set-material")
+    correct.add_argument("file", type=Path)
+    correct.add_argument("hash")
+    correct.add_argument("material", choices=(*RECIPES, "skip", "reset"))
     args = parser.parse_args()
     try:
         if args.command == "build":
-            overrides = json.loads(args.overrides.read_text()) if args.overrides else None
-            if overrides is not None and not isinstance(overrides, dict):
-                raise ValueError("Overrides must be an object keyed by RT64 hash")
+            overrides = {}
+            for path in args.overrides:
+                overrides.update(read_overrides(path))
             counts = generate(args.captures, args.extracted, args.output, args.profile,
                               overrides, not args.no_sheet, args.report_dir, args.usage, args.neural_directory,
                               args.detail_strength, args.neural_strength)
             print(f"{args.profile.capitalize()} pack · {counts['source_hashes']} hashes · "
                   f"{counts['enhanced_hashes']} enhanced · {counts['original_fallbacks']} original · "
                   f"{counts['reused']} cached DDS files")
+        elif args.command == "set-material":
+            key = args.hash.lower().removeprefix("0x")
+            if not HASH.fullmatch(key):
+                raise ValueError("Expected a 16-digit RT64 texture hash")
+            overrides = read_overrides(args.file) if args.file.exists() else {}
+            if args.material == "reset":
+                overrides.pop(key, None)
+            else:
+                overrides[key] = "skip" if args.material == "skip" else f"material:{args.material}"
+            args.file.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(args.file, (json.dumps(overrides, sort_keys=True, indent=2) + "\n").encode())
+            print(f"Saved private material correction in {args.file}")
         else:
             ids, files = validate_pack(args.output, json.loads((args.output / "rt64.json").read_text()))
             print(f"Pack validated · {ids} RT64 bindings · {files} unique DDS files")

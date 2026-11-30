@@ -2,6 +2,9 @@
 #include "hle/rt64_rdp.h"
 #include "hle/rt64_rsp.h"
 #include "hle/rt64_state.h"
+#include "gbi/rt64_gbi_f3dex2.h"
+#include "gbi/rt64_gbi_rdp.h"
+#include "btga/model_replacement.hpp"
 
 #include <SDL.h>
 
@@ -36,7 +39,80 @@ struct Point {
     int x, y, z;
 };
 
-void draw_street(RT64::Application& app, std::vector<uint8_t>& memory) {
+struct ArtworkLists {
+    std::array<uint32_t, 5> display_lists{};
+    std::array<unsigned, 4> expected{};
+    bool load(std::span<uint8_t> memory, const std::filesystem::path& package,
+              const std::filesystem::path& freight) {
+        const auto vehicle = btga::load_vehicle_mesh(package);
+        const auto prop = btga::load_hull_mesh(freight);
+        if (!vehicle || !prop) return false;
+        constexpr uint32_t model = 0x800F0000, lods = model + 16, parts = lods + 8, stub = parts + 12;
+        const auto write = [&](uint32_t address, uint32_t word) {
+            std::memcpy(memory.data() + (address - 0x80000000u), &word, sizeof(word));
+        };
+        const auto read = [&](uint32_t address) {
+            uint32_t word;
+            std::memcpy(&word, memory.data() + (address - 0x80000000u), sizeof(word));
+            return word;
+        };
+        write(model, lods);
+        write(model + 12, 0x01000000);
+        write(lods, parts);
+        write(lods + 4, 0x01000000);
+        write(parts + 8, stub);
+        write(stub, 0xDF000000);
+        for (unsigned i = 0; i < display_lists.size(); ++i) {
+            const unsigned slot = i == 4 ? 1U : i;
+            const auto& mesh = i == 4 ? *prop : vehicle->meshes[slot];
+            const auto address = btga::reserve_hull_arena(memory,
+                btga::hull_allocation_slots(mesh, btga::HullMaterial::neutral));
+            if (!address || !btga::write_hull_model(memory, *address, model, mesh, btga::HullMaterial::neutral, slot))
+                return false;
+            const auto authored_parts = read(read(*address));
+            display_lists[i] = read(authored_parts + 8) - 0x80000000U;
+            expected[slot] += mesh.triangle_count;
+        }
+        return true;
+    }
+};
+
+void draw_authored_geometry(RT64::Application& app, const ArtworkLists& art, bool turn) {
+    auto& rsp = *app.state->rsp;
+    auto& rdp = *app.state->rdp;
+    const hlslpp::float4x4 pitch{
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 0.986f, -0.167f, 0.0f,
+        0.0f, 0.167f, 0.986f, 0.0f,
+        0.0f, -226.78f, 38.41f, 1.0f
+    };
+    rsp.setTexture(0, 0, 0, 0, 0);
+    rsp.setOtherMode(G_TF_BILERP | G_TP_PERSP, Z_CMP | Z_UPD);
+    // Component zero has an independent yaw, while the other three follow the hull.
+    for (unsigned i : {1U, 2U, 3U, 0U, 4U}) {
+        const float angle = i == 4 ? -0.65f : i == 0 && turn ? 1.38f : 0.63f;
+        const float scale = 3.2f;
+        const float c = std::cos(angle) * scale, s = std::sin(angle) * scale;
+        const hlslpp::float4x4 model{
+            c, 0.0f, -s, 0.0f,
+            0.0f, scale, 0.0f, 0.0f,
+            s, 0.0f, c, 0.0f,
+            i == 4 ? 421.0f : 0.0f, 0.0f, i == 4 ? 920.0f : 650.0f, 1.0f
+        };
+        rsp.modelMatrixPhysicalAddressStack[0] = art.display_lists[i];
+        rsp.modelMatrixStack[0] = hlslpp::mul(model, pitch);
+        rsp.setModelViewProjChanged(true);
+        app.processDisplayLists(app.core.RDRAM, art.display_lists[i], 0, true);
+    }
+    rsp.modelMatrixPhysicalAddressStack[0] = 0xA1000;
+    rsp.modelMatrixStack[0] = hlslpp::float4x4::identity();
+    rsp.setModelViewProjChanged(true);
+    rsp.setTexture(0, 0, 1, 0xFFFF, 0xFFFF);
+    rdp.setCombine(combine_texture);
+}
+
+void draw_street(RT64::Application& app, std::vector<uint8_t>& memory,
+                 const ArtworkLists* artwork, bool turn) {
     auto& rdp = *app.state->rdp;
     auto& rsp = *app.state->rsp;
     rsp.reset();
@@ -52,14 +128,16 @@ void draw_street(RT64::Application& app, std::vector<uint8_t>& memory) {
         0.0f, 0.0f, -124.0f, 0.0f
     };
     rsp.viewMatrixStack[0] = hlslpp::float4x4::identity();
+    rsp.modelMatrixPhysicalAddressStack[0] = 0xA1000;
     rsp.modelMatrixStack[0] = hlslpp::float4x4::identity();
     rsp.projMatrixStack[0] = rsp.viewProjMatrixStack[0] = projection;
     rsp.viewportStack[0].scale = {160.0f, 120.0f, 0.5f};
     rsp.viewportStack[0].translate = {160.0f, 120.0f, 0.5f};
     rsp.setTexture(0, 0, 1, 0xFFFF, 0xFFFF);
+    rsp.setGeometryMode(G_SHADE);
     rdp.setCombine(combine_texture);
     rdp.setFogColor(0x657B90FF);
-    rdp.setOtherMode(G_TF_BILERP | G_TP_PERSP, Z_CMP | Z_UPD);
+    rsp.setOtherMode(G_TF_BILERP | G_TP_PERSP, Z_CMP | Z_UPD);
     const auto quad = [&](int tile, Point a, Point b, Point c, Point d, int repeat_x, int repeat_y) {
         bind_swatch(rdp, tile);
         const std::array points{a, b, c, d};
@@ -101,14 +179,18 @@ void draw_street(RT64::Application& app, std::vector<uint8_t>& memory) {
     wall(6, -340, -20, 0, 430, 3100);
     wall(6, 115, 420, 0, 480, 3250);
     wall(2, -360, 360, 0, 185, 3650);
-    wall(5, -170, -100, 10, 80, 615);
-    wall(5, 100, 170, 10, 80, 615);
-    quad(4, {-112, 143, 666}, {112, 143, 666}, {147, 53, 615}, {-147, 53, 615}, 1, 1);
-    plane(4, -112, 112, 143, 666, 765, 1, 1);
-    wall(3, -79, 79, 142, 218, 700);
+    if (artwork) {
+        draw_authored_geometry(app, *artwork, turn);
+    } else {
+        wall(5, -170, -100, 10, 80, 615);
+        wall(5, 100, 170, 10, 80, 615);
+        quad(4, {-112, 143, 666}, {112, 143, 666}, {147, 53, 615}, {-147, 53, 615}, 1, 1);
+        plane(4, -112, 112, 143, 666, 765, 1, 1);
+        wall(3, -79, 79, 142, 218, 700);
+    }
 
     // An independent translucent warm swatch in a depth-tested 3D draw.
-    rdp.setOtherMode(G_TF_BILERP | G_TP_PERSP, Z_CMP | ZMODE_XLU | FORCE_BL | (1U << 22));
+    rsp.setOtherModeL(32, 0, Z_CMP | ZMODE_XLU | FORCE_BL | (1U << 22));
     wall(9, 105, 455, 0, 350, 880);
 
     // Screen-space witness, painted in constant colors after the 3D passes.
@@ -122,11 +204,13 @@ void draw_street(RT64::Application& app, std::vector<uint8_t>& memory) {
 } // namespace
 
 int main(int argc, char **argv) {
-    const std::string_view mode = argc == 5 ? argv[4] : "";
-    const bool scene = mode == "scene-old" || mode == "scene-slice" || mode == "scene-gate-off";
-    if ((argc != 4 && argc != 5) || (argc == 5 && !scene)) {
+    const std::string_view mode = argc >= 5 ? argv[4] : "";
+    const bool authored = mode == "scene-geometry" || mode == "scene-geometry-turn";
+    const bool scene = authored || mode == "scene-old" || mode == "scene-slice" || mode == "scene-gate-off";
+    if ((authored && argc != 7) || (!authored && argc != 4 && (argc != 5 || !scene))) {
         std::cerr << "usage: btga_rt64_material_preview atlas.rgba capture-dir|- pack-dir|- "
-                     "[scene-old|scene-slice|scene-gate-off]\n";
+                     "[scene-old|scene-slice|scene-gate-off]\n"
+                     "       ... scene-geometry[-turn] vehicle-package freight.hull\n";
         return 2;
     }
     if (SDL_Init(SDL_INIT_VIDEO) < 0) { std::cerr << SDL_GetError() << '\n'; return 2; }
@@ -178,10 +262,26 @@ int main(int argc, char **argv) {
         return 2;
     }
     RT64::GBI fixture_microcode{};
+    ArtworkLists artwork;
+    std::array<uint64_t, 4> processed_triangles{};
+    if (authored) {
+        if (!artwork.load(rdram, argv[5], argv[6])) {
+            std::cerr << "Native artwork could not be staged\n";
+            return 7;
+        }
+        fixture_microcode.ucode = RT64::GBIUCode::F3DEX2;
+        RT64::GBI_RDP::setup(&fixture_microcode, true);
+        RT64::GBI_F3DEX2::setup(&fixture_microcode);
+        app.state->rsp->setGBI(&fixture_microcode);
+        app.interpreter->extendedOpCode = btga::hull_rt64_opcode;
+        app.interpreter->geometryObserver = [&](uint32_t tag, unsigned triangles) {
+            if (const auto slot = btga::hull_tag_slot(tag)) processed_triangles[*slot] += triangles;
+        };
+    }
     if (scene) {
         app.interpreter->hleGBI = &fixture_microcode;
         app.state->campaignWorldPresentation = true;
-        app.state->missionOnePresentation = mode == "scene-slice";
+        app.state->missionOnePresentation = mode == "scene-slice" || authored;
     }
     app.textureCache->trackReplacementHashes = true;
     if (std::string(argv[3]) != "-" &&
@@ -204,11 +304,13 @@ int main(int argc, char **argv) {
     for (int frame = 0; frame < 120; frame++) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {}
+        if (authored) app.state->checkRDRAM();
         const uint32_t color_address = frame % 2 == 0 ? 0x1000 : 0x100000;
         // The VI origin points one row beyond the rendered framebuffer start.
         viOrigin = color_address + viWidth * 4;
         if (scene) {
-            constexpr uint32_t depth_address = 0x180000;
+            // Keep the depth image clear of the native replacement arena.
+            constexpr uint32_t depth_address = 0x200000;
             rdp.setDepthImage(depth_address);
             rdp.setColorImage(0, 2, 320, depth_address);
             rdp.setScissor(0, 0, 0, 320 * 4, 240 * 4);
@@ -223,7 +325,7 @@ int main(int argc, char **argv) {
         rdp.fillRect(0, 0, 319 * 4, 239 * 4);
         rdp.setOtherMode(G_TF_BILERP, 0);
         rdp.setCombine(combine_texture);
-        if (scene) draw_street(app, rdram);
+        if (scene) draw_street(app, rdram, authored ? &artwork : nullptr, mode == "scene-geometry-turn");
         for (int tile = 0; !scene && tile < 10; tile++) {
             bind_swatch(rdp, tile);
             const int x = (tile % 5) * 64 + 4;
@@ -249,6 +351,12 @@ int main(int argc, char **argv) {
     SDL_Quit();
     std::cout << "Successful visible presentations " << submitted << ", source "
               << source_width << 'x' << source_height << '\n';
+    if (authored) {
+        for (unsigned i = 0; i < processed_triangles.size(); ++i) {
+            std::cout << btga::vehicle_components[i] << " RT64 triangles " << processed_triangles[i] << '\n';
+            if (processed_triangles[i] != uint64_t{artwork.expected[i]} * 120) return 8;
+        }
+    }
     if (scene && (source_width != 1280 || source_height != 720)) {
         std::cerr << "The street preview did not present its 1280x720 GPU framebuffer\n";
         return 6;

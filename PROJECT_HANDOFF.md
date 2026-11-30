@@ -2,10 +2,11 @@
 
 ## Project state and published checkpoints
 
-The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/RSPRecomp output. N64ModernRuntime provides guest services, SDL2 handles input, audio and the window, and RT64 consumes display lists, applies replacement textures and presents through Vulkan on Linux. MOD-013 adds campaign raster shading and private texture usage tracking on top of MOD-012 widescreen world visibility. MOD-014 adds material recipes, alpha-sensitive reconstruction, broader optional neural detail, versioned profile packs and a local artwork review. MOD-015 adds the default mission-one Slice profile with coarse material weathering, directional lighting and warm combat accents. The usual launch uses original vehicle and environment geometry. Independent artwork remains available through explicit demonstration modes.
+The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/RSPRecomp output. N64ModernRuntime provides guest services, SDL2 handles input, audio and the window, and RT64 consumes display lists, applies replacement textures and presents through Vulkan on Linux. MOD-013 adds campaign raster shading and private texture usage tracking on top of MOD-012 widescreen world visibility. MOD-014 adds material recipes, alpha-sensitive reconstruction, broader optional neural detail, versioned profile packs and a local artwork review. MOD-015 adds the mission-one Slice profile with coarse material weathering, directional lighting and warm combat accents. MOD-016 expands single-player widescreen visibility at the render entry points, combines the strongest previous graphics options in Geometry and adds the optional articulated Breakwater artwork and a playable GLB importer. The default launch uses original vehicle and environment geometry.
 
 - Fork `kdals17/BattleTanx-Global-Assault-PC-Port`
-- Current development branch `feature/mod-015-vertical-slice-remaster`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- Current development branch `feature/mod-016-geometry-modernization`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- MOD-015 vertical slice checkpoint `69f86d6d0ac36c931e9240f5e348b61282ff93fe`
 - MOD-014 material remaster checkpoint `e270b43a29aadcf3fe908577ac97096dda8c792b`
 - MOD-013 visual checkpoint `2a44357206348f79b76ea233de65f1e398951f2d`
 - MOD-012 faithful remaster checkpoint `a7bf5ba8c9db59aa8a21ba6f90e5f302aa0f91a0`
@@ -26,6 +27,13 @@ The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/
 | MOD-013 | Private usage ranking, expanded reconstruction eligibility, optional verified local Vulkan inference, configurable geometry-derived contrast and distance haze, fixed-duration capture, and RT64 SDL event-filter lifetime fix |
 | MOD-014 | Procedural and hybrid materials, guarded cutouts and decals, rare shared-texture treatment, review and aggregate stats, versioned Remastered and Ultra packs |
 | MOD-015 | Mission-one Slice preset, coarse material finishes, scoped lighting and warm combat cores, and a reproducible RT64 street comparison |
+| MOD-016 | Scoped 16:9 vehicle and related draw recovery, consolidated Geometry pack, optional four-part Breakwater vehicle, native freight pod preview and Tripo-compatible GLB workflow |
+
+## MOD-016 owner workflow
+
+Use the [MOD-016 owner guide](docs/MOD-016-GEOMETRY-MODERNIZATION.md) for the complete branch sync, Distrobox build, Geometry pack preparation, Breakwater launch and Tripo GLB import. In mission one, verify both screen edges in 16:9, repeat at 4:3, and press F9 for an active 60-second benchmark. Share the printed `diagnostics/MOD-016-geometry.*/benchmark.zip`. For original vehicle geometry, run `bash tools/modernized_local.sh play-remastered geometry`.
+
+Software Vulkan exercised the native mesh writer and RT64 interpreter on independent vehicle and cargo art. The owner’s private ROM and RX 7800 XT are required to confirm retail behavior, asset placement, capture coverage and sustained 1440p pacing. RUNTIME-001 remains open for a status 139 on normal window closure.
 
 ## MOD-015 owner workflow
 

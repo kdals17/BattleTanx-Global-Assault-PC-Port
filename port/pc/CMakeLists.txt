@@ -106,7 +106,9 @@ add_test(NAME btga_model_replacement COMMAND btga_model_replacement_tests
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-v2-standard"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/demo/scout-v2-enhanced"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/cinder-standard"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/cinder-enhanced")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/cinder-enhanced"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/breakwater-native"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/modernized/breakwater/freight-pod.hull")
 
 add_executable(btga_bootstrap_recovery_tests tests/bootstrap_recovery_tests.cpp)
 target_link_libraries(btga_bootstrap_recovery_tests PRIVATE btga_pc_core)
@@ -240,7 +242,7 @@ if(BTGA_BUILD_RECOMP)
                     "${BTGA_RT64_ROOT}/src/contrib"
                     "${BTGA_RT64_ROOT}/src/contrib/hlslpp/include")
                 target_compile_definitions(btga_rt64_material_preview PRIVATE RT64_SDL_WINDOW_VULKAN HLSL_CPU)
-                target_link_libraries(btga_rt64_material_preview PRIVATE rt64 SDL2::SDL2)
+                target_link_libraries(btga_rt64_material_preview PRIVATE btga_pc_core rt64 SDL2::SDL2)
             endif()
             target_compile_definitions(btga_rt64_renderer PRIVATE
                 RT64_SDL_WINDOW_VULKAN HLSL_CPU NOMINMAX)

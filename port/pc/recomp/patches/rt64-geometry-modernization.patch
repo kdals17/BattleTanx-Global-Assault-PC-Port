@@ -1,0 +1,37 @@
+--- a/src/hle/rt64_interpreter.h
++++ b/src/hle/rt64_interpreter.h
+@@ -16,6 +16,7 @@
+         GBI *hleGBI;
+         uint8_t extendedOpCode = 0;
+         GBIFunction extendedFunction = nullptr;
++        std::function<void(uint32_t, unsigned)> geometryObserver;
+
+         struct {
+             uint32_t textAddress = 0;
+--- a/src/hle/rt64_interpreter.cpp
++++ b/src/hle/rt64_interpreter.cpp
+@@ -169,8 +169,24 @@
+         DisplayList *dl = dlStart;
+         uint8_t opCode;
+         GBIFunction func;
++        const bool trackGeometry = bool(geometryObserver);
++        uint32_t geometryTag = 0;
++        unsigned geometryTriangles = 0;
+         while (dl != nullptr) {
+             opCode = (dl->w0 >> 24);
++            if (trackGeometry) {
++                // Authored lists start with an inert F3DEX2 NOOP tag.
++                const auto tag = dl->w1;
++                if (dl->w0 == 0 && (tag == 0x4D303035u || (tag & ~3u) == 0x53303900u)) {
++                    geometryTag = tag;
++                    geometryTriangles = 0;
++                } else if (geometryTag != 0 && opCode == 0x05) {
++                    ++geometryTriangles;
++                } else if (geometryTag != 0 && opCode == 0xDF) {
++                    if (geometryTriangles != 0) geometryObserver(geometryTag, geometryTriangles);
++                    geometryTag = 0;
++                }
++            }
+
+             if ((extendedOpCode != 0) && (opCode == extendedOpCode)) {
+                 extendedFunction(state, &dl);

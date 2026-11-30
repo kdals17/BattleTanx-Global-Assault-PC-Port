@@ -1,0 +1,142 @@
+{
+  "format": "BTGA-MESH 2",
+  "source": "breakwater.glb",
+  "profile": "enhanced",
+  "target": "healthy M1A1",
+  "axes": {
+    "up": "+Y",
+    "forward": "+Z",
+    "left": "+X"
+  },
+  "turret_runtime_pivot": [
+    0,
+    0,
+    0
+  ],
+  "source_pivot_blender": [
+    0.0,
+    -0.3400000035762787,
+    1.0299999713897705
+  ],
+  "arena_bytes": 22416,
+  "textures": [],
+  "warnings": [],
+  "components": {
+    "turret": {
+      "bounds": [
+        [
+          -21,
+          26,
+          -30
+        ],
+        [
+          22,
+          43,
+          84
+        ]
+      ],
+      "vertices": 168,
+      "triangles": 256,
+      "batches": 7,
+      "uploaded_vertices": 208,
+      "arena_bytes": 5624,
+      "colors": 6,
+      "collapsed_triangles": 0,
+      "slot": 0,
+      "materials": [
+        "Amber optic",
+        "Basalt ceramic",
+        "Forged titanium",
+        "Ocean blue enamel",
+        "Pale sand armor",
+        "Signal vermilion"
+      ]
+    },
+    "hull": {
+      "bounds": [
+        [
+          -27,
+          3,
+          -72
+        ],
+        [
+          27,
+          27,
+          69
+        ]
+      ],
+      "vertices": 180,
+      "triangles": 256,
+      "batches": 7,
+      "uploaded_vertices": 200,
+      "arena_bytes": 5496,
+      "colors": 6,
+      "collapsed_triangles": 0,
+      "slot": 1,
+      "materials": [
+        "Amber optic",
+        "Basalt ceramic",
+        "Forged titanium",
+        "Ocean blue enamel",
+        "Pale sand armor",
+        "Signal vermilion"
+      ]
+    },
+    "left_track": {
+      "bounds": [
+        [
+          20,
+          0,
+          -73
+        ],
+        [
+          35,
+          15,
+          67
+        ]
+      ],
+      "vertices": 174,
+      "triangles": 296,
+      "batches": 6,
+      "uploaded_vertices": 190,
+      "arena_bytes": 5648,
+      "colors": 4,
+      "collapsed_triangles": 0,
+      "slot": 2,
+      "materials": [
+        "Basalt ceramic",
+        "Charcoal tread",
+        "Forged titanium",
+        "Ocean blue enamel"
+      ]
+    },
+    "right_track": {
+      "bounds": [
+        [
+          -35,
+          0,
+          -73
+        ],
+        [
+          -20,
+          15,
+          67
+        ]
+      ],
+      "vertices": 174,
+      "triangles": 296,
+      "batches": 6,
+      "uploaded_vertices": 190,
+      "arena_bytes": 5648,
+      "colors": 4,
+      "collapsed_triangles": 0,
+      "slot": 3,
+      "materials": [
+        "Basalt ceramic",
+        "Charcoal tread",
+        "Forged titanium",
+        "Ocean blue enamel"
+      ]
+    }
+  }
+}

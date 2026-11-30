@@ -438,7 +438,7 @@ public:
                     }
                     frame_trace_ << "time_us,output_w,output_h,source_w,source_h,input_hz,target_hz,"
                                     "msaa,extra,submitted,vi,game_updates,replacement_uses,active_updates,"
-                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes,guest_clock_rate_hz,mission_one\n";
+                                    "guest_clock,gameplay,world_draws,visibility_cap_hits,resident_dds,consumed_hashes,guest_clock_rate_hz,mission_one,peripheral_vehicle_draws,peripheral_other_draws,authored_turret,authored_hull,authored_left_track,authored_right_track\n";
                     frame_trace_.flush();
                     configuration.frameCallback = [this](const auto& sample) { record_frame(sample); };
                 } else {
@@ -468,6 +468,13 @@ public:
         }
         if (app_) {
             if (frame_trace_enabled_) app_->textureCache->trackReplacementHashes = true;
+            if (frame_trace_enabled_ && btga::neutral_hull_requested()) {
+                app_->interpreter->geometryObserver = [this](std::uint32_t tag, unsigned triangles) {
+                    if (const auto slot = btga::hull_tag_slot(tag)) {
+                        authored_triangles_[*slot].fetch_add(triangles, std::memory_order_relaxed);
+                    }
+                };
+            }
             if (app_->swapChain != nullptr) app_->swapChain->setVsyncEnabled(pc_settings.vsync);
             log_video_settings(pc_settings);
             if (const char* dump = std::getenv("BTGA_PRIVATE_TEXTURE_DUMP"); dump && *dump) {
@@ -2205,7 +2212,12 @@ private:
                      << ',' << timing.active_updates << ',' << timing.game_clock_ticks << ',' << gameplay
                      << ',' << timing.world_draws << ',' << timing.visibility_cap_hits
                      << ',' << trace_texture_counts_.first << ',' << trace_texture_counts_.second
-                     << ',' << timing.guest_clock_rate_hz << ',' << (gameplay && timing.mission_one) << '\n';
+                     << ',' << timing.guest_clock_rate_hz << ',' << (gameplay && timing.mission_one)
+                     << ',' << timing.peripheral_vehicle_draws << ',' << timing.peripheral_other_draws;
+        for (const auto& triangles : authored_triangles_) {
+            frame_trace_ << ',' << triangles.load(std::memory_order_relaxed);
+        }
+        frame_trace_ << '\n';
         trace_dirty_ = true;
         if (++trace_rows_ % 60 == 0) frame_trace_.flush();
         const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(time - trace_start_);
@@ -2319,7 +2331,7 @@ private:
                     ImGui::Checkbox("Mission one lighting and combat accents", &draft_settings_.mission_one_look);
                     ImGui::SliderFloat("Campaign aerial haze", &draft_settings_.world_atmosphere, 0.0F, 1.0F, "%.2f");
                     ImGui::SliderFloat("Campaign surface contrast", &draft_settings_.world_surface_shading, 0.0F, 1.0F, "%.2f");
-                    ImGui::Checkbox("16:9 campaign world visibility", &draft_settings_.wide_world_visibility);
+                    ImGui::Checkbox("16:9 campaign world and peripheral visibility", &draft_settings_.wide_world_visibility);
                     int aa = draft_settings_.antialiasing == 8 ? 3 : draft_settings_.antialiasing / 2;
                     if (ImGui::Combo("Antialiasing", &aa, "Off\0MSAA 2x\0MSAA 4x\0MSAA 8x\0")) {
                         constexpr int values[] = {0, 2, 4, 8};
@@ -2512,6 +2524,7 @@ private:
 
     std::uint8_t* rdram_ = nullptr;
     std::ofstream frame_trace_;
+    std::array<std::atomic<std::uint64_t>, 4> authored_triangles_{};
     bool frame_trace_enabled_ = false;
     std::atomic<BenchmarkPhase> trace_phase_{BenchmarkPhase::Idle};
     std::chrono::steady_clock::time_point trace_start_{};

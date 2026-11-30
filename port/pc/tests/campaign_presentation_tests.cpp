@@ -101,6 +101,59 @@ int main() {
             !btga::collect_wide_world_objects(memory, 0x807FFFFCU, 0, count),
             "unsafe visibility extent was accepted");
 
+    constexpr std::uint32_t view_address = 0x802194B4U;
+    constexpr std::uint32_t points_address = 0x80702000U;
+    const auto float_word = [&](std::size_t offset, float value) {
+        put(offset, std::bit_cast<std::uint32_t>(value));
+    };
+    memory[(0x2194B4 + 0x24) ^ 3] = 0;
+    memory[(0x2194B4 + 0x25) ^ 3] = 4;
+    float_word(0x2194B4 + 0x08, 1);
+    float_word(0x2194B4 + 0x10, 1);
+    float_word(0x2194B4 + 0x14, 0);
+    put(0x23A060, 1500);
+    const auto radius = [&](float x, float z) {
+        return btga::recover_peripheral_radius(memory, view_address, x, z, 12.0F, 4);
+    };
+    const std::array<std::array<float, 2>, 4> footprint{{
+        {1070, 980}, {1120, 980}, {1120, 1020}, {1070, 1020},
+    }};
+    for (unsigned i = 0; i < footprint.size(); ++i) {
+        for (unsigned j = 0; j < 2; ++j) {
+            float_word((points_address - 0x80000000U) + i * 8 + j * 4, footprint[i][j]);
+        }
+    }
+    const auto original_rdram = memory;
+    require(radius(1090, 1000) && radius(-1090, 1000), "radius rejected the widened side of the camera");
+    require(!radius(900, 1000) && !radius(1420, 1000) && !radius(104, -800),
+            "radius recovery modified center, far distance or behind-camera eligibility");
+    const auto footprint_recovers = [&] {
+        return btga::recover_peripheral_footprint(memory, view_address, points_address, 4);
+    };
+    require(footprint_recovers(), "active vehicle footprint disappeared in the widened strip");
+    require(!btga::recover_peripheral_footprint(memory, view_address, points_address + 1, 4) &&
+            !btga::recover_peripheral_footprint(memory, view_address + 40, points_address, 4) &&
+            !btga::recover_peripheral_footprint(memory, view_address, points_address, 1),
+            "nonmatching view, address or kind was admitted");
+    require(memory == original_rdram, "render-only query wrote to guest state");
+    memory[0x2194A5 ^ 3] = 2;
+    require(!radius(1090, 1000) && !footprint_recovers(), "split-screen recovery enabled");
+    memory[0x2194A5 ^ 3] = 1;
+    put(0x117EB4, 10);
+    require(!radius(1090, 1000), "scripted-camera recovery enabled");
+    put(0x117EB4, 0);
+    float_word(0x2194B4 + 0x08, 0);
+    float_word(0x2194B4 + 0x0C, 1);
+    float_word(0x2194B4 + 0x10, 0);
+    float_word(0x2194B4 + 0x14, 1);
+    require(radius(1000, 1090) && !radius(1090, 1000), "camera turn did not rotate the widened strip");
+    const auto before_recovery = btga::guest_timing();
+    btga::note_peripheral_draw(true);
+    btga::note_peripheral_draw(false);
+    require(btga::guest_timing().peripheral_vehicle_draws == before_recovery.peripheral_vehicle_draws + 1 &&
+            btga::guest_timing().peripheral_other_draws == before_recovery.peripheral_other_draws + 1,
+            "peripheral counters are unavailable");
+
     auto settings = btga::PcSettings::defaults();
     settings.apply_presentation_preset(*btga::presentation_preset("remastered"));
     require(settings.wide_world_visibility && settings.frame_limit == 60 &&

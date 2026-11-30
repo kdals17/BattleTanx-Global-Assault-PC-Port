@@ -23,7 +23,7 @@ std::uint32_t access(std::vector<std::uint8_t>& memory, std::uint32_t guest,
 } // namespace
 
 int main(int argc, char** argv) {
-    require(argc == 9, "expected legacy assets and all production profiles");
+    require(argc == 11, "expected legacy assets and all production profiles");
     const auto box = btga::load_hull_mesh(argv[2]);
     require(box && box->vertex_count == 8 && box->triangle_count == 12, "invalid diagnostic box");
     const auto box_bounds = btga::hull_bounds(*box);
@@ -307,8 +307,17 @@ int main(int argc, char** argv) {
     const auto enhanced = btga::load_vehicle_mesh(argv[6]);
     const auto cinder_standard = btga::load_vehicle_mesh(argv[7]);
     const auto cinder_enhanced = btga::load_vehicle_mesh(argv[8]);
-    require(standard && enhanced && cinder_standard && cinder_enhanced, "invalid production package");
-    for (const auto* vehicle : {&*standard, &*enhanced, &*cinder_standard, &*cinder_enhanced}) {
+    const auto breakwater = btga::load_vehicle_mesh(argv[9]);
+    const auto freight = btga::load_hull_mesh(argv[10]);
+    require(standard && enhanced && cinder_standard && cinder_enhanced && breakwater && freight && freight->colored,
+            "invalid production package");
+    require(btga::hull_bounds(breakwater->meshes[0]).maximum[2] == 84 &&
+            btga::hull_bounds(breakwater->meshes[2]).minimum[0] > 0 &&
+            btga::hull_bounds(breakwater->meshes[3]).maximum[0] < 0,
+            "Breakwater native transforms no longer match the component contract");
+    require(btga::hull_tag_slot(0x4D303035) == 1 && btga::hull_tag_slot(0x53303903) == 3 &&
+            !btga::hull_tag_slot(0), "RT64 observer does not recognize the authored geometry tags");
+    for (const auto* vehicle : {&*standard, &*enhanced, &*cinder_standard, &*cinder_enhanced, &*breakwater}) {
         access(memory, 0x80114510, 0x00000200);
         unsigned slots_used = 0;
         for (unsigned slot = 0; slot < vehicle->meshes.size(); ++slot) {

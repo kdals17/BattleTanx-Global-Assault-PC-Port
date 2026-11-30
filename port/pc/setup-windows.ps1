@@ -132,6 +132,9 @@ Apply-CheckedPatch $rt64 $materialPatch "Applying the BattleTanx material remast
 Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-vertical-slice.patch") `
     "Applying the BattleTanx vertical slice patch"
 
+Apply-CheckedPatch $rt64 (Join-Path $root "port\pc\recomp\patches\rt64-geometry-modernization.patch") `
+    "Applying the BattleTanx geometry instrumentation patch"
+
 $recompBuild = Join-Path $n64Recomp "build"
 Invoke-Checked $cmake @(
     "-S", $n64Recomp, "-B", $recompBuild, "-G", "Ninja",

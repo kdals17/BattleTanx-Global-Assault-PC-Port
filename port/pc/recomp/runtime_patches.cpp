@@ -39,6 +39,12 @@ extern "C" void func_80092C38(std::uint8_t*, recomp_context*);
 extern "C" void func_800AE184(std::uint8_t*, recomp_context*);
 extern "C" void func_8007B0E4(std::uint8_t*, recomp_context*);
 extern "C" void func_800B0268(std::uint8_t*, recomp_context*);
+extern "C" void func_800D8088(std::uint8_t*, recomp_context*);
+extern "C" void func_800D8A80(std::uint8_t*, recomp_context*);
+extern "C" void func_800DC214(std::uint8_t*, recomp_context*);
+extern "C" void func_800ECEBC(std::uint8_t*, recomp_context*);
+extern "C" void func_800F7F84(std::uint8_t*, recomp_context*);
+extern "C" void func_800A5858(std::uint8_t*, recomp_context*);
 
 namespace {
 std::int32_t effects_master_requested = 0x7FFF;
@@ -51,6 +57,9 @@ struct OnlineClockSample {
 
 thread_local OnlineClockSample online_clock_sample;
 thread_local bool drawing_wide_world = false;
+enum class PeripheralDraw { none, vehicle, other };
+thread_local PeripheralDraw peripheral_draw = PeripheralDraw::none;
+thread_local bool running_tank_draw = false;
 
 constexpr std::size_t n64_rdram_size = 8U * 1024U * 1024U;
 
@@ -201,12 +210,48 @@ bool queue_capture_enabled() {
 }
 
 extern "C" int btga_run_tank_draw(std::uint8_t* rdram, recomp_context* ctx) {
-    if (inside_tank_draw || !hull_enabled()) return 0;
-    if (replacement_vehicle() && !btga::healthy_m1a1({rdram, n64_rdram_size},
-                                                     static_cast<std::uint32_t>(ctx->r4))) return 0;
-    inside_tank_draw = true;
+    if (running_tank_draw) return 0;
+    const bool artwork = hull_enabled() &&
+        (!replacement_vehicle() || btga::healthy_m1a1({rdram, n64_rdram_size}, static_cast<std::uint32_t>(ctx->r4)));
+    const bool wide = btga_wide_world_visibility_enabled();
+    if (!artwork && !wide) return 0;
+    const auto previous = peripheral_draw;
+    if (wide) peripheral_draw = PeripheralDraw::vehicle;
+    running_tank_draw = true;
+    inside_tank_draw = artwork;
     func_80092C38(rdram, ctx);
     inside_tank_draw = false;
+    running_tank_draw = false;
+    peripheral_draw = previous;
+    return 1;
+}
+
+extern "C" int btga_run_peripheral_draw(std::uint8_t* rdram, recomp_context* ctx, unsigned entry) {
+    if (peripheral_draw != PeripheralDraw::none || !btga_wide_world_visibility_enabled()) return 0;
+    using Draw = void (*)(std::uint8_t*, recomp_context*);
+    static constexpr std::array<Draw, 6> draws{
+        func_800D8088, func_800D8A80, func_800DC214, func_800ECEBC, func_800F7F84, func_800A5858
+    };
+    if (entry >= draws.size()) return 0;
+    peripheral_draw = entry < 2 ? PeripheralDraw::vehicle : PeripheralDraw::other;
+    draws[entry](rdram, ctx);
+    peripheral_draw = PeripheralDraw::none;
+    return 1;
+}
+
+extern "C" int btga_recover_peripheral_draw(std::uint8_t* rdram, recomp_context* ctx, int footprint) {
+    if (peripheral_draw == PeripheralDraw::none || drawing_wide_world) return 0;
+    const std::span<const std::uint8_t> memory{rdram, n64_rdram_size};
+    const bool recovered = footprint
+        ? btga::recover_peripheral_footprint(memory, static_cast<std::uint32_t>(ctx->r6),
+                                            static_cast<std::uint32_t>(ctx->r4), ctx->r5 & 0xFF)
+        : btga::recover_peripheral_radius(memory, static_cast<std::uint32_t>(MEM_W(16, ctx->r29)),
+                                        ctx->f12.fl, ctx->f14.fl,
+                                        std::bit_cast<float>(static_cast<std::uint32_t>(ctx->r6)),
+                                        ctx->r7 & 0xFF);
+    if (!recovered) return 0;
+    ctx->r2 = 1;
+    btga::note_peripheral_draw(peripheral_draw == PeripheralDraw::vehicle);
     return 1;
 }
 

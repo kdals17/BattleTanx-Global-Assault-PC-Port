@@ -37,6 +37,7 @@ enum class HullMaterial { inherited, neutral };
 
 inline constexpr std::uint8_t hull_rt64_opcode = 0x64;
 bool neutral_hull_requested();
+std::optional<unsigned> hull_tag_slot(std::uint32_t tag);
 
 struct HullBounds {
     std::array<int, 3> minimum{};
