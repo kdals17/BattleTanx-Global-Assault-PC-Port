@@ -283,7 +283,7 @@ def bundle(directory, preset, vehicle, status):
                "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     label = os.environ.get("BTGA_BENCHMARK_LABEL", "")
-    if label not in {"MOD-014", "MOD-015", "MOD-016"}:
+    if label not in {"MOD-014", "MOD-015", "MOD-016", "MOD-017"}:
         label = "MOD-013"
     lines = [f"{label} · {preset} · process exit {status}"]
     if bounds:

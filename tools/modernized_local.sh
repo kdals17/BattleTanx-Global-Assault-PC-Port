@@ -18,6 +18,8 @@ advanced_private="$private_root/MOD-013"
 remaster_private="$private_root/MOD-014"
 slice_private="$private_root/MOD-015"
 geometry_private="$private_root/MOD-016"
+production_private="$private_root/MOD-017"
+shared_asset_lab="${BTGA_SHARED_ASSET_LAB:-$HOME/Projects/Tripo-Asset-Lab}"
 
 select_profile() {
     case "$1" in
@@ -94,15 +96,19 @@ case "${1:-}" in
         test -f "$rom_path" || { printf 'Missing local ROM: %s\n' "$rom_path" >&2; exit 1; }
         test -x build-pc-rt64/BattleTanxGA || { printf 'Build the native game first.\n' >&2; exit 1; }
         mkdir -p "$diagnostics_root"
-        run="$(mktemp -d "$diagnostics_root/MOD-016-$preset.XXXXXX")"
+        milestone=MOD-016
+        if [[ "${BTGA_PRODUCTION_LABEL:-}" == MOD-017 ]]; then milestone=MOD-017; fi
+        run="$(mktemp -d "$diagnostics_root/$milestone-$preset.XXXXXX")"
         unset BTGA_REPLACEMENT_HULL BTGA_REPLACEMENT_MATERIAL BTGA_REPLACEMENT_CONTROL \
             BTGA_REPLACEMENT_VEHICLE BTGA_REPLACEMENT_COMPONENTS BTGA_HULL_COMPARISON \
             BTGA_MODEL_CAPTURE_PATH
         export BTGA_PRESENTATION_PRESET="$native_preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
-        export BTGA_BENCHMARK_LABEL=MOD-016
-        export BTGA_PRIVATE_TEXTURE_DUMP="$geometry_private/texture-captures/${run##*/}"
-        export BTGA_TEXTURE_USAGE_PATH="$geometry_private/texture-usage/${run##*/}.json"
+        export BTGA_BENCHMARK_LABEL="$milestone"
+        capture_revision="$geometry_private"
+        if [[ "$milestone" == MOD-017 ]]; then capture_revision="$production_private"; fi
+        export BTGA_PRIVATE_TEXTURE_DUMP="$capture_revision/texture-captures/${run##*/}"
+        export BTGA_TEXTURE_USAGE_PATH="$capture_revision/texture-usage/${run##*/}.json"
         export BTGA_BENCHMARK_SECONDS="${BTGA_BENCHMARK_SECONDS:-60}"
         if [[ ! "$BTGA_BENCHMARK_SECONDS" =~ ^(0|[1-9][0-9]{0,3})$ ]] || (( BTGA_BENCHMARK_SECONDS > 3600 )); then
             printf 'BTGA_BENCHMARK_SECONDS must be between 0 and 3600.\n' >&2
@@ -148,6 +154,54 @@ case "${1:-}" in
         printf 'F8 toggles private texture capture. Session folder: %s\n' "$run"
         exec python3 tools/modern_benchmark.py "$run" "$preset" "$vehicle" \
             bash "$repo_root/tools/modernized_local.sh" play
+        ;;
+    prepare-production)
+        source_args=()
+        select_profile geometry
+        if [[ -n "${BTGA_PRODUCTION_SOURCE_PACK:-}" || -n "${BTGA_PRODUCTION_SOURCE_MANIFEST:-}" ]]; then
+            source_args=(--source-pack "${BTGA_PRODUCTION_SOURCE_PACK:?Set BTGA_PRODUCTION_SOURCE_PACK}" \
+                         --source-manifest "${BTGA_PRODUCTION_SOURCE_MANIFEST:?Set BTGA_PRODUCTION_SOURCE_MANIFEST}")
+        elif [[ -f "$output/rt64.json" && -f "$report/transformations.json" ]]; then
+            source_args=(--source-pack "$output" --source-manifest "$report/transformations.json")
+        elif [[ "${BTGA_NEURAL:-1}" != 0 &&
+                -f "$geometry_private/packs/geometry-ai/rt64.json" &&
+                -f "$geometry_private/reviews/geometry-ai/transformations.json" ]]; then
+            source_args=(--source-pack "$geometry_private/packs/geometry-ai" \
+                         --source-manifest "$geometry_private/reviews/geometry-ai/transformations.json")
+        fi
+        captures=()
+        for capture in "$alpha_private/texture-capture" "$prior_private/texture-captures/"*/ \
+                       "$advanced_private/texture-captures/"*/ "$remaster_private/texture-captures/"*/ \
+                       "$slice_private/texture-captures/"*/ "$geometry_private/texture-captures/"*/ \
+                       "$production_private/texture-captures/"*/; do
+            if [[ -d "$capture" ]]; then captures+=(--capture "$capture"); fi
+        done
+        python3 tools/asset_production.py --rom "$rom_path" --extracted "$private_root/extracted" \
+            --models "$private_root/models/vehicle-catalog.json" --output "$production_private" \
+            "${captures[@]}" "${source_args[@]}"
+        printf 'Shareable aggregate %s/aggregate.json\n' "$production_private"
+        ;;
+    play-production)
+        export BTGA_PRODUCTION_LABEL=MOD-017
+        if [[ -f "$production_private/pack/rt64.json" ]]; then
+            export BTGA_TEXTURE_PACK="$production_private/pack"
+            export BTGA_REMASTER_MANIFEST="$production_private/pack/transformations.json"
+        else
+            printf 'Run prepare-production to stage the Geometry profile first.\n' >&2
+            exit 1
+        fi
+        exec bash "$repo_root/tools/modernized_local.sh" play-remastered geometry "${2:-original}"
+        ;;
+    production)
+        bash "$repo_root/tools/modernized_local.sh" prepare-production
+        bash "$repo_root/tools/modernized_local.sh" build
+        exec bash "$repo_root/tools/modernized_local.sh" play-production "${2:-original}"
+        ;;
+    import-static-artwork)
+        source_glb="${2:-$shared_asset_lab/tripo-006-batch-example/industrial-storage-crate/lod1.glb}"
+        exec "${blender_command[@]}" --background --factory-startup --python-exit-code 1 \
+            --python "$repo_root/tools/import_static_artwork.py" -- "$source_glb" \
+            "$production_private/static" --shared "$shared_asset_lab" --extent "${3:-128}" "${@:4}"
         ;;
     prepare-remaster)
         bash "$repo_root/tools/modernized_local.sh" build
@@ -612,7 +666,7 @@ case "${1:-}" in
     *)
         printf 'MOD-016 commands: prepare-remaster [PROFILE], remaster-textures [PROFILE], play-remastered [PRESET], remaster-review [PROFILE], remaster-stats [PROFILE], archive-remaster\n' >&2
         printf 'MOD-011 commands: play-modern [modern|performance|original], texture-sheet, bind-modern-textures MATERIAL=HASH..., generate-cinder [DIR], archive-modern\n' >&2
-        printf 'Usage: %s {sync|prepare-remaster [PROFILE]|play-remastered [PROFILE] [ART]|remaster-textures [PROFILE]|remaster-stats [PROFILE]|remaster-review [PROFILE]|set-material HASH MATERIAL|prepare-artwork|import-artwork FILE.glb [ROLES.json] [CACHE_DIRECTORY]|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
+        printf 'Usage: %s {sync|production [ART]|prepare-production|play-production [ART]|import-static-artwork [FILE.glb] [EXTENT] [OPTIONS]|prepare-remaster [PROFILE]|play-remastered [PROFILE] [ART]|remaster-textures [PROFILE]|remaster-stats [PROFILE]|remaster-review [PROFILE]|set-material HASH MATERIAL|prepare-artwork|import-artwork FILE.glb [ROLES.json] [CACHE_DIRECTORY]|extract|export [NAME]|batch|blender [NAME]|demo|controller|validate-demo|validate-replacement|validate-hull [PATH]|validate-vehicle [DIR]|convert-scout-vehicle [DIR]|play-vehicle [ART] [PART]|capture-vehicle [ART] [PART]|analyze-vehicle [ART] [PART]|compare-hull MODE [PROFILE]|debug-hull MODE [PROFILE]|analyze-hull MODE [PROFILE]|convert-scout-hull|play-replacement [PATH]|capture-replacement [PATH]|analyze-replacement|capture-model [NAME]|analyze-model [NAME]|build|build-debug|play|archive|generate-artwork|convert-artwork|validate-artwork|preview-artwork|play-artwork|capture-artwork|summarize-artwork|bundle-diagnostics|archive-artwork}\n' "$0" >&2
         exit 2
         ;;
 esac

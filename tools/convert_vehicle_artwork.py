@@ -27,7 +27,7 @@ def batches(vertex_count, triangles):
     return uploaded + len(seen), count
 
 
-def encode(vertices, faces, profile):
+def encode(vertices, faces, profile, *, require_closed=True):
     if any(len(p) != 3 or any(not math.isfinite(x) or abs(x) > 4096 for x in p) for p, _ in vertices):
         raise ValueError("Invalid vertex position")
     if any(len(color) != 3 or any(not isinstance(x, int) or not 0 <= x <= 255 for x in color)
@@ -49,9 +49,12 @@ def encode(vertices, faces, profile):
             collapsed += 1
             continue
         triangles.append(tuple(indices[packed[i]] for i in face))
-        volume += sum(p[i] * (q[(i+1)%3] * r[(i+2)%3] - q[(i+2)%3] * r[(i+1)%3]) for i in range(3))
-        edges.update(((p, q), (q, r), (r, p)))
-    if volume <= 0 or any(n != edges[b, a] for (a, b), n in edges.items()):
+        if require_closed:
+            volume += sum(p[i] * (q[(i+1)%3] * r[(i+2)%3] - q[(i+2)%3] * r[(i+1)%3]) for i in range(3))
+            edges.update(((p, q), (q, r), (r, p)))
+    if not triangles:
+        raise ValueError("No triangles survived quantization")
+    if require_closed and (volume <= 0 or any(n != edges[b, a] for (a, b), n in edges.items())):
         raise ValueError("Expected closed outward-wound geometry")
     used = sorted({i for face in triangles for i in face})
     remap = {index: ordinal for ordinal, index in enumerate(used)}
