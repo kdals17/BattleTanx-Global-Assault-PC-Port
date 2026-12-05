@@ -154,3 +154,69 @@ scope = "title-specific"
 description = "Import externally refined symbol boundaries while preserving provenance and requiring subsequent local byte verification."
 evidence = "Imported symbol ledger, function catalogue validation, and make verify-code."
 tools = ["import_recomp_symbols.py"]
+
+[[group]]
+name = "Retail mesh inspection and runtime evidence"
+scope = "title-specific"
+description = "Inspect locally extracted BattleTanx models and correlate model slots with bounded native submissions and renderer diagnostics."
+evidence = "MOD-002 vehicle inspection, MOD-004 draw capture, and the MOD-010 production verification workflow."
+tools = [
+  "analyze_model_capture.py",
+  "batch_vehicle_export.py",
+  "blender_inspect_tank.py",
+  "calibrate_hull.py",
+  "export_tank_model.py",
+  "model_replacement_diagnostic.py",
+]
+
+[[group]]
+name = "Independent artwork and native mesh conversion"
+scope = "adapter"
+description = "Create independent Blender fixtures, inspect and prepare GLBs, convert component meshes for native staging, and validate produced packages."
+evidence = "MOD-010 and MOD-016 authored packages, synthetic asset tests, and the documented RT64 render comparison."
+tools = [
+  "convert_scout_vehicle.py",
+  "convert_vehicle_artwork.py",
+  "create_breakwater.py",
+  "create_cinder.py",
+  "create_demo_tank.py",
+  "create_scout_v2.py",
+  "import_vehicle_artwork.py",
+  "validate_visual_replacement.py",
+]
+
+[[group]]
+name = "Reusable artwork processing primitives"
+scope = "portable"
+description = "Generate sampler-aware detail, reconstruct RGB tiles offline, and check rendered Blender preview luminance."
+evidence = "Focused texture reconstruction, material treatment, and preview quality fixtures."
+tools = [
+  "material_detail.py",
+  "preview_quality.py",
+  "texture_reconstruction.py",
+]
+
+[[group]]
+name = "RT64 texture pack preparation and review"
+scope = "adapter"
+description = "Generate independent RT64 test textures, build and review local replacement packs, and apply the retained mission-one surface recipes."
+evidence = "MOD-014 to MOD-016 pack validation, focused material tests, and independent Vulkan comparisons."
+tools = [
+  "demo_material_remaster.py",
+  "modern_textures.py",
+  "remaster_textures.py",
+  "slice_materials.py",
+  "texture_review.py",
+]
+
+[[group]]
+name = "Owner launch and diagnostics"
+scope = "adapter"
+description = "Prepare and launch local build profiles, inspect controller mapping, measure frame and guest timing, and bundle shareable aggregate results."
+evidence = "Owner MOD-015 and MOD-016 workflows, native SDL probe, and documented benchmark summaries."
+tools = [
+  "bundle_artwork_diagnostics.py",
+  "controller_diagnostic.py",
+  "modern_benchmark.py",
+  "modernized_local.sh",
+]

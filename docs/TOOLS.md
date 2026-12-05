@@ -9,6 +9,11 @@ It is generated from `config/tooling_inventory.toml`; `make check-tools` fails
 if a top-level Python/shell tool is missing, duplicated, deleted, or if the
 rendered reference is stale.
 
+The [game modernization tooling archive](tooling-evaluation/README.md) records
+external tool evaluations, pinned upstream sources, portfolio fit and proposed
+workflows. Its [machine-readable inventory](../config/modernization_tool_inventory.json)
+tracks external candidates separately from the in-tree command catalogue.
+
 ## Stable reusable layer
 
 | Capability | Interface | Evidence |

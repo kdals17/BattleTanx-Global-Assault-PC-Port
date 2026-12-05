@@ -5,7 +5,7 @@
 The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/RSPRecomp output. N64ModernRuntime provides guest services, SDL2 handles input, audio and the window, and RT64 consumes display lists, applies replacement textures and presents through Vulkan on Linux. MOD-013 adds campaign raster shading and private texture usage tracking on top of MOD-012 widescreen world visibility. MOD-014 adds material recipes, alpha-sensitive reconstruction, broader optional neural detail, versioned profile packs and a local artwork review. MOD-015 adds the mission-one Slice profile with coarse material weathering, directional lighting and warm combat accents. MOD-016 expands single-player widescreen visibility at the render entry points, combines the strongest previous graphics options in Geometry and adds the optional articulated Breakwater artwork and a playable GLB importer. The default launch uses original vehicle and environment geometry.
 
 - Fork `kdals17/BattleTanx-Global-Assault-PC-Port`
-- Current development branch `feature/mod-016-geometry-modernization`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- MOD-016 game development checkpoint `a3601c8304484c591eeaf0aba99ac84b19bcf070` on `feature/mod-016-geometry-modernization`.
 - MOD-015 vertical slice checkpoint `69f86d6d0ac36c931e9240f5e348b61282ff93fe`
 - MOD-014 material remaster checkpoint `e270b43a29aadcf3fe908577ac97096dda8c792b`
 - MOD-013 visual checkpoint `2a44357206348f79b76ea233de65f1e398951f2d`
@@ -28,6 +28,10 @@ The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/
 | MOD-014 | Procedural and hybrid materials, guarded cutouts and decals, rare shared-texture treatment, review and aggregate stats, versioned Remastered and Ultra packs |
 | MOD-015 | Mission-one Slice preset, coarse material finishes, scoped lighting and warm combat cores, and a reproducible RT64 street comparison |
 | MOD-016 | Scoped 16:9 vehicle and related draw recovery, consolidated Geometry pack, optional four-part Breakwater vehicle, native freight pod preview and Tripo-compatible GLB workflow |
+
+## MOD-TOOLING-002 research archive
+
+The research checkpoint on `feature/mod-tooling-002-research-archive` records 20 requested repositories, 78 tooling records, a source assessment of Universal Modder, and reusable workflows. The adoption backlog is available for future evaluation. [Research archive](docs/tooling-evaluation/README.md) · [Machine-readable inventory](config/modernization_tool_inventory.json)
 
 ## MOD-016 owner workflow
 

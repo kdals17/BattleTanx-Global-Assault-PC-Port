@@ -192,3 +192,84 @@ Import externally refined symbol boundaries while preserving provenance and requ
 | Tool | Purpose |
 |---|---|
 | `import_recomp_symbols.py` | Annotate seed symbols using btgarecomp's refined function boundaries. |
+
+## Retail mesh inspection and runtime evidence
+
+**Scope:** `title-specific`
+
+**Evidence:** MOD-002 vehicle inspection, MOD-004 draw capture, and the MOD-010 production verification workflow.
+
+Inspect locally extracted BattleTanx models and correlate model slots with bounded native submissions and renderer diagnostics.
+
+| Tool | Purpose |
+|---|---|
+| `analyze_model_capture.py` | Validate bounded native draw capture and correlate slots with an exported model. |
+| `batch_vehicle_export.py` | Export source-defined vehicles incrementally from private local extraction. |
+| `blender_inspect_tank.py` | Run with Blender to create a private inspection project from an exported OBJ. |
+| `calibrate_hull.py` | Fit independent hull geometry into a native component's local bounds. |
+| `export_tank_model.py` | Export an inspection OBJ for M1A1 from locally extracted retail resources. |
+| `model_replacement_diagnostic.py` | Summarize the local evidence needed for a visual-only native model hook. |
+
+## Independent artwork and native mesh conversion
+
+**Scope:** `adapter`
+
+**Evidence:** MOD-010 and MOD-016 authored packages, synthetic asset tests, and the documented RT64 render comparison.
+
+Create independent Blender fixtures, inspect and prepare GLBs, convert component meshes for native staging, and validate produced packages.
+
+| Tool | Purpose |
+|---|---|
+| `convert_scout_vehicle.py` | Convert independent Scout-01 artwork into the four healthy M1A1 draw slots. |
+| `convert_vehicle_artwork.py` | Convert a named independent GLB using an explicit native calibration profile. |
+| `create_breakwater.py` | Author an independent arcade utility vehicle and a folding freight pod. |
+| `create_cinder.py` | Build Cinder, an original heavy tracked vehicle, in Blender. |
+| `create_demo_tank.py` | Create an original, low-poly demonstration vehicle for pipeline testing. |
+| `create_scout_v2.py` | Generate original Scout-01 V2 source scene, portable GLB and preview in Blender. |
+| `import_vehicle_artwork.py` | Prepare an independently authored GLB for the native vehicle showcase. |
+| `validate_visual_replacement.py` | ROM-free preflight for independently authored visual replacement packages. |
+
+## Reusable artwork processing primitives
+
+**Scope:** `portable`
+
+**Evidence:** Focused texture reconstruction, material treatment, and preview quality fixtures.
+
+Generate sampler-aware detail, reconstruct RGB tiles offline, and check rendered Blender preview luminance.
+
+| Tool | Purpose |
+|---|---|
+| `material_detail.py` | Deterministic, sampler-aware surface detail for reference artwork. |
+| `preview_quality.py` | Small dependency-free luminance check for generated Blender previews. |
+| `texture_reconstruction.py` | Tile-aware, offline RGB reconstruction. Requires Pillow and optionally ncnn Vulkan. |
+
+## RT64 texture pack preparation and review
+
+**Scope:** `adapter`
+
+**Evidence:** MOD-014 to MOD-016 pack validation, focused material tests, and independent Vulkan comparisons.
+
+Generate independent RT64 test textures, build and review local replacement packs, and apply the retained mission-one surface recipes.
+
+| Tool | Purpose |
+|---|---|
+| `demo_material_remaster.py` | Generate an independent material atlas, RT64 capture fixtures and comparison gallery. |
+| `modern_textures.py` | Author original urban texture tiles and build owner-local RT64 bindings. |
+| `remaster_textures.py` | Build and audit a local RT64 texture pack from the user's v5 TMEM captures. |
+| `slice_materials.py` | The opening mission's material finishes, applied to owner-local references. |
+| `texture_review.py` | Print private texture review statistics without loading artwork or Pillow. |
+
+## Owner launch and diagnostics
+
+**Scope:** `adapter`
+
+**Evidence:** Owner MOD-015 and MOD-016 workflows, native SDL probe, and documented benchmark summaries.
+
+Prepare and launch local build profiles, inspect controller mapping, measure frame and guest timing, and bundle shareable aggregate results.
+
+| Tool | Purpose |
+|---|---|
+| `bundle_artwork_diagnostics.py` | Zip only the known text reports for one artwork capture. |
+| `controller_diagnostic.py` | Inspect SDL2 controller recognition on the current host without a ROM. |
+| `modern_benchmark.py` | Run a local benchmark and package a path-free summary. |
+| `modernized_local.sh` | Owner-side helper. Run in the existing checkout on Bazzite or in battletanx-build. |
