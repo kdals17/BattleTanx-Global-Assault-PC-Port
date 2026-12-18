@@ -105,6 +105,7 @@ case "${1:-}" in
         export BTGA_PRESENTATION_PRESET="$native_preset"
         export BTGA_FRAME_TRACE="$run/frames.csv"
         export BTGA_BENCHMARK_LABEL="$milestone"
+        export BTGA_BENCHMARK_BINARY="$repo_root/build-pc-rt64/BattleTanxGA"
         capture_revision="$geometry_private"
         if [[ "$milestone" == MOD-017 ]]; then capture_revision="$production_private"; fi
         export BTGA_PRIVATE_TEXTURE_DUMP="$capture_revision/texture-captures/${run##*/}"
