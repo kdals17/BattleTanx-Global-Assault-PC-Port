@@ -77,6 +77,22 @@ bool guest_region(std::span<const std::uint8_t> rdram, std::uint32_t address,
 
 } // namespace
 
+std::uint32_t campaign_progress_digest(std::span<const std::uint8_t> rdram) {
+    if (rdram.size() < rdram_size) return 0;
+    // Progress (level, total, four kill counts) from func_8009C31C.
+    auto hash = append_fnv1a(2166136261U, region(rdram, 0x3A8310, 24));
+    // func_8009A6F8 installs the track, player/AI counts, teams, level and retries.
+    hash = append_fnv1a(hash, region(rdram, 0x21949C, 20));
+    hash = append_u32(hash, load_guest_word(rdram, 0x21958C));
+    hash = append_u32(hash, rdram[0x2195B8 ^ 3]);
+    hash = append_u32(hash, rdram[0x2195B9 ^ 3]);
+    // Pending result transition and unit status used by func_8009B694.
+    hash = append_u32(hash, load_guest_word(rdram, 0x2195C8));
+    for (unsigned i = 0; i < 5 && i < rdram[0x2194A6 ^ 3]; ++i)
+        hash = append_u32(hash, load_guest_word(rdram, player_pool_offset + i * player_size + 0x74));
+    return hash;
+}
+
 std::uint32_t gameplay_state_digest(std::span<const std::uint8_t> rdram) {
     return gameplay_state_digests(rdram).combined;
 }

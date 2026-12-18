@@ -583,9 +583,6 @@ bool live_input(int controller, std::uint16_t* buttons, float* x, float* y) {
 bool get_input(int controller, std::uint16_t* buttons, float* x, float* y) {
     if (!btga::campaign_replay) return live_input(controller, buttons, x, y);
     if (controller != 0) return false;
-    *buttons = 0;
-    *x = *y = 0;
-    if (!btga::campaign_replay->playing()) live_input(controller, buttons, x, y);
     btga::campaign_replay->sample(*buttons, *x, *y);
     return true;
 }
@@ -1250,7 +1247,7 @@ int runtime_main(int argc, char** argv) {
             !std::getenv("BTGA_DATA_DIR") || !std::filesystem::is_regular_file(config_path / "qa.isolated"))
             throw std::runtime_error("Campaign QA requires the isolated offline runner");
         pc_settings.mod_independent_turret = false;
-        btga::campaign_replay = std::make_unique<btga::CampaignReplay>(config_path, action == "verify");
+        btga::campaign_replay = std::make_unique<btga::CampaignReplay>(config_path, action == "verify", live_input);
     }
     recomp::register_config_path(config_path);
     if (recomp::select_rom(rom_path, game.game_id) != recomp::RomValidationError::Good) {

@@ -500,12 +500,12 @@ extern "C" int btga_run_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" void btga_online_seed_step(std::uint8_t*, recomp_context* ctx) {
-    if (btga::campaign_replay) ctx->r4 = btga::CampaignReplay::seed;
+    if (btga::campaign_replay) ctx->r4 = btga::campaign_replay->seed_step();
     else if (const auto seed = btga::preboot_online_seed()) ctx->r4 = *seed;
 }
 
 extern "C" void btga_replay_probe_begin(std::uint8_t* rdram, recomp_context* ctx) {
-    if (btga::campaign_replay) return btga::campaign_replay->begin();
+    if (btga::campaign_replay) return btga::campaign_replay->begin({rdram, n64_rdram_size}, true);
     btga_dedicated_tick_begin(rdram, ctx);
     btga_dedicated_client_tick_begin(rdram, ctx);
     if (replay_probe.replaying || replay_probe.finished || !replay_probe_requested()) return;
@@ -518,10 +518,7 @@ extern "C" void btga_replay_probe_begin(std::uint8_t* rdram, recomp_context* ctx
 }
 
 extern "C" void btga_replay_probe_end(std::uint8_t* rdram, recomp_context* ctx) {
-    if (btga::campaign_replay) {
-        const auto timing = btga::guest_timing();
-        return btga::campaign_replay->end({rdram, n64_rdram_size}, timing.active && timing.mission_one);
-    }
+    if (btga::campaign_replay) return btga::campaign_replay->end({rdram, n64_rdram_size});
     btga_dedicated_tick_end(rdram, ctx);
     btga_dedicated_client_tick_end(rdram, ctx);
     if (replay_probe.replaying) {
@@ -839,6 +836,11 @@ extern "C" void func_80079FF0(std::uint8_t* rdram, recomp_context*) {
     MEM_W(0, source) = MEM_W(4, destination);
     MEM_W(4, source) = MEM_W(8, destination);
     MEM_W(8, source) = ADD32(MEM_W(12, destination), 0x40);
+    // func_8009D3A4 dispatches the front end here instead of func_8009C524.
+    // Advance unasserted setup on the guest loop, never on a VI or host poll.
+    constexpr gpr mode = static_cast<std::int32_t>(0x802195DCU);
+    if (btga::campaign_replay && MEM_W(0, mode) != 1)
+        btga::campaign_replay->begin({rdram, n64_rdram_size}, false);
 }
 
 namespace {

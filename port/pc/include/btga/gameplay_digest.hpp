@@ -31,6 +31,9 @@ struct GameplayStateDigests {
 [[nodiscard]] GameplayStateDigests gameplay_state_digests(
     std::span<const std::uint8_t> rdram);
 
+// Additional offline campaign fields, separate from the network protocol.
+[[nodiscard]] std::uint32_t campaign_progress_digest(std::span<const std::uint8_t> rdram);
+
 // True only while the retail game state is actively simulating a multiplayer
 // world. Front-end, attract, loading, pause, results, and teardown states must
 // continue using controller-poll synchronization.
