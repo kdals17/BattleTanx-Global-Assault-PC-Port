@@ -15,6 +15,7 @@
 extern std::atomic_bool exited;
 #endif
 #include "btga/campaign_presentation.hpp"
+#include "btga/campaign_replay.hpp"
 #include "btga/gameplay_digest.hpp"
 #include "btga/model_capture.hpp"
 #include "btga/model_replacement.hpp"
@@ -89,7 +90,7 @@ bool replay_probe_requested() {
 }
 
 bool deterministic_network_clock_enabled() {
-    return btga::preboot_online_seed().has_value() ||
+    return btga::campaign_replay || btga::preboot_online_seed().has_value() ||
            btga_dedicated_enabled() != 0 ||
            btga_dedicated_client_enabled() != 0;
 }
@@ -499,10 +500,12 @@ extern "C" int btga_run_model_draw(std::uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" void btga_online_seed_step(std::uint8_t*, recomp_context* ctx) {
-    if (const auto seed = btga::preboot_online_seed()) ctx->r4 = *seed;
+    if (btga::campaign_replay) ctx->r4 = btga::CampaignReplay::seed;
+    else if (const auto seed = btga::preboot_online_seed()) ctx->r4 = *seed;
 }
 
 extern "C" void btga_replay_probe_begin(std::uint8_t* rdram, recomp_context* ctx) {
+    if (btga::campaign_replay) return btga::campaign_replay->begin();
     btga_dedicated_tick_begin(rdram, ctx);
     btga_dedicated_client_tick_begin(rdram, ctx);
     if (replay_probe.replaying || replay_probe.finished || !replay_probe_requested()) return;
@@ -515,6 +518,10 @@ extern "C" void btga_replay_probe_begin(std::uint8_t* rdram, recomp_context* ctx
 }
 
 extern "C" void btga_replay_probe_end(std::uint8_t* rdram, recomp_context* ctx) {
+    if (btga::campaign_replay) {
+        const auto timing = btga::guest_timing();
+        return btga::campaign_replay->end({rdram, n64_rdram_size}, timing.active && timing.mission_one);
+    }
     btga_dedicated_tick_end(rdram, ctx);
     btga_dedicated_client_tick_end(rdram, ctx);
     if (replay_probe.replaying) {

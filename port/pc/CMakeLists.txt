@@ -28,6 +28,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(btga_pc_core
     src/bootstrap_recovery.cpp
     src/campaign_presentation.cpp
+    src/campaign_replay.cpp
     src/client_resync.cpp
     src/authority_health.cpp
     src/authority_lease.cpp
@@ -86,6 +87,17 @@ else()
 endif()
 
 enable_testing()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(btga_campaign_smoke tests/campaign_smoke.cpp)
+        target_link_libraries(btga_campaign_smoke PRIVATE btga_pc_core)
+        add_test(NAME btga_campaign_smoke COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/campaign_qa.py" synthetic
+            --binary "$<TARGET_FILE:btga_campaign_smoke>")
+        set_tests_properties(btga_campaign_smoke PROPERTIES TIMEOUT 20)
+    endif()
+endif()
 add_executable(btga_pc_tests tests/core_tests.cpp)
 target_link_libraries(btga_pc_tests PRIVATE btga_pc_core)
 add_test(NAME btga_pc_core COMMAND btga_pc_tests)

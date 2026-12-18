@@ -20,6 +20,7 @@
 #include "funcs.h"
 #include "librecomp/game.hpp"
 #include "btga/rom.hpp"
+#include "btga/campaign_replay.hpp"
 #include "btga/model_replacement.hpp"
 #include "btga/dedicated_resume.hpp"
 #include "btga/pc_settings.hpp"
@@ -331,6 +332,7 @@ btga::OnlineControllerInput automated_campaign_input(std::uint32_t tick) {
 void poll_input() {
 #ifdef BTGA_HAS_RT64
     if (!interactive) return;
+    if (btga::campaign_replay && boot_requested) btga::campaign_replay->poll();
     if (automated_online && boot_requested) {
         automated_input_tick.store(
             automated_poll_counter.fetch_add(1, std::memory_order_relaxed),
@@ -396,7 +398,7 @@ void poll_input() {
     }
 #endif
 }
-bool get_input(int controller, std::uint16_t* buttons, float* x, float* y) {
+bool live_input(int controller, std::uint16_t* buttons, float* x, float* y) {
     if (controller < 0 || controller >= max_controllers) {
         return false;
     }
@@ -578,6 +580,16 @@ bool get_input(int controller, std::uint16_t* buttons, float* x, float* y) {
     return true;
 }
 
+bool get_input(int controller, std::uint16_t* buttons, float* x, float* y) {
+    if (!btga::campaign_replay) return live_input(controller, buttons, x, y);
+    if (controller != 0) return false;
+    *buttons = 0;
+    *x = *y = 0;
+    if (!btga::campaign_replay->playing()) live_input(controller, buttons, x, y);
+    btga::campaign_replay->sample(*buttons, *x, *y);
+    return true;
+}
+
 // Headless translated clients have no SDL device thread. Take one genuine
 // test-controller sample at each canonical tick boundary instead of relying on
 // the retail controller-poll path (which consumes authority inputs) or
@@ -673,6 +685,7 @@ void set_rumble(int controller, bool enabled) {
 #endif
 }
 ultramodern::input::connected_device_info_t connected_device(int controller) {
+    if (btga::campaign_replay && controller != 0) return {};
     if (btga_dedicated_enabled() && controller >= 0 && controller < max_controllers) {
         return {ultramodern::input::Device::Controller,
                 ultramodern::input::Pak::RumblePak};
@@ -766,6 +779,10 @@ std::string headless_host_lobby_id;
 std::string headless_host_secret;
 
 void drive_headless_runtime(void*) {
+    if (btga::campaign_replay && btga::campaign_replay->done()) {
+        ultramodern::quit();
+        return;
+    }
     if (btga_dedicated_enabled()) btga_dedicated_network_poll();
     btga_dedicated_client_pump();
 #ifdef BTGA_HAS_RT64
@@ -1226,6 +1243,15 @@ int runtime_main(int argc, char** argv) {
         return 0;
     }
 
+    if (const char* mode = std::getenv("BTGA_CAMPAIGN_QA")) {
+        const std::string_view action{mode};
+        if (argc != 3 || std::string_view{argv[1]} != "--play" ||
+            (action != "record" && action != "verify") ||
+            !std::getenv("BTGA_DATA_DIR") || !std::filesystem::is_regular_file(config_path / "qa.isolated"))
+            throw std::runtime_error("Campaign QA requires the isolated offline runner");
+        pc_settings.mod_independent_turret = false;
+        btga::campaign_replay = std::make_unique<btga::CampaignReplay>(config_path, action == "verify");
+    }
     recomp::register_config_path(config_path);
     if (recomp::select_rom(rom_path, game.game_id) != recomp::RomValidationError::Good) {
         std::cerr << "N64ModernRuntime rejected the already verified ROM\n";
@@ -1411,6 +1437,7 @@ int runtime_main(int argc, char** argv) {
     if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN sdl_quit\n";
 #endif
     if (trace_shutdown) std::cerr << "BTGA_SHUTDOWN host_cleanup_complete\n";
+    if (btga::campaign_replay && !btga::campaign_replay->complete()) return 3;
     return 0;
 }
 
