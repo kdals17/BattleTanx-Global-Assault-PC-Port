@@ -1,6 +1,8 @@
 // Exercise the real Linux host, scheduler, timer, polling patches and munmap.
 // Substitute only the translated guest entry point and graphics device.
 #include <array>
+#include <chrono>
+#include <thread>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +59,20 @@ void drive(void*) {
 }
 }
 
+extern std::atomic_bool exited;
+extern "C" void __real_yield_self_1ms(uint8_t* rdram);
+extern "C" void __wrap_yield_self_1ms(uint8_t* rdram) {
+    entered = true;
+    __real_yield_self_1ms(rdram);
+    if (scenario >= 10) {
+        // Force the check/use race. Keep this guest in flight past the
+        // cleaner's 10 ms dequeue timeout, then touch its still-live mapping.
+        while (!exited.load()) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        if (*static_cast<volatile uint8_t*>(rdram + 0x40000) != 0) std::abort();
+    }
+}
+
 // GNU ld --wrap redirects the scheduler's call to run_thread_function.
 extern "C" void __wrap__Z19run_thread_functionPhmmm(
     uint8_t* rdram, uint64_t entry, uint64_t, uint64_t) {
@@ -72,7 +88,6 @@ extern "C" void __wrap__Z19run_thread_functionPhmmm(
         MEM_H(0xB4, state) = 1;
         MEM_H(0xB6, state) = 2;
     }
-    entered = true;
     try {
         constexpr auto polls = std::array{func_80098B40, func_800A1384, func_80079FF0,
                                           func_8007A818, func_8007A818};
