@@ -95,6 +95,16 @@ bool overlaps_view(const std::array<std::array<float, 2>, 4>& points, float scal
 
 } // namespace
 
+// USA Rev 0 func_8009AE38 selects campaign initialization for mode 1.
+// Confirm the installed level as well as the progress table (func_8009A6F8).
+bool active_campaign_mission_one(std::span<const std::uint8_t> rdram) {
+    if (rdram.size() < campaign_index + 4 || !active_gameplay(rdram) ||
+        load_word(rdram, camera_mode) != 1 || rdram[humans ^ 3] != 1 ||
+        rdram[players ^ 3] != 1 || load_word(rdram, 0x21958C) != first_mission_config) return false;
+    const auto index = load_word(rdram, campaign_index);
+    return index < 34 && load_word(rdram, campaign_entries + index * 4) == first_mission_config;
+}
+
 void observe_guest_update(std::span<const std::uint8_t> rdram) {
     if (rdram.size() < game_mode + 4) return;
     const std::lock_guard lock(timing_mutex);

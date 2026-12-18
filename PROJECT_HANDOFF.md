@@ -5,7 +5,8 @@
 The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/RSPRecomp output. N64ModernRuntime provides guest services, SDL2 handles input, audio and the window, and RT64 consumes display lists, applies replacement textures and presents through Vulkan on Linux. MOD-013 adds campaign raster shading and private texture usage tracking on top of MOD-012 widescreen world visibility. MOD-014 adds material recipes, alpha-sensitive reconstruction, broader optional neural detail, versioned profile packs and a local artwork review. MOD-015 adds the mission-one Slice profile with coarse material weathering, directional lighting and warm combat accents. MOD-016 expands single-player widescreen visibility at the render entry points, combines the strongest previous graphics options in Geometry and adds the optional articulated Breakwater artwork and a playable GLB importer. The default launch uses original vehicle and environment geometry.
 
 - Fork `kdals17/BattleTanx-Global-Assault-PC-Port`
-- Current development branch `feature/mod-017-automated-asset-remaster`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- Current development branch `feature/bt-mod-018-native-stabilization`. Use `git rev-parse HEAD` for the published checkout including this handoff.
+- MOD-017 production checkpoint `e154662321a6fd60e6f8aefc08a62fb3b8df497b`
 - MOD-016 geometry checkpoint `a3601c8304484c591eeaf0aba99ac84b19bcf070`
 - MOD-015 vertical slice checkpoint `69f86d6d0ac36c931e9240f5e348b61282ff93fe`
 - MOD-014 material remaster checkpoint `e270b43a29aadcf3fe908577ac97096dda8c792b`
@@ -29,8 +30,12 @@ The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/
 | MOD-014 | Procedural and hybrid materials, guarded cutouts and decals, rare shared-texture treatment, review and aggregate stats, versioned Remastered and Ultra packs |
 | MOD-015 | Mission-one Slice preset, coarse material finishes, scoped lighting and warm combat cores, and a reproducible RT64 street comparison |
 | MOD-016 | Scoped 16:9 vehicle and related draw recovery, consolidated Geometry pack, optional four-part Breakwater vehicle, native freight pod preview and Tripo-compatible GLB workflow |
-
 | MOD-017 | Private asset inventory, capture-backed mappings, resumable RT64 staging and reversible registry, and static Tripo GLB conversion |
+| BT-MOD-018 | Linux shutdown barrier, benchmark format 4, offline replay feasibility probe and Rampart delivery criteria |
+
+## BT-MOD-018A independent review
+
+Use the [Linux acceptance guide](docs/BT-MOD-018.md) and [Rampart contract](docs/BT-MOD-018-RAMPART.md). Keep [PR #1](https://github.com/kdals17/BattleTanx-Global-Assault-PC-Port/pull/1) in draft. Linux RUNTIME-001 blocks merge pending 20 physical closes plus loading and transition checks and a clean host core history. Windows remains open and deferred. The uncontrolled MOD-017 slowdown needs two qualifying 60-second samples and a pack comparison if sustained. Synthetic checks passed. Retail still needs three equivalent seeded replays, a fourth run showing a gameplay change, profile reload and original-geometry checks. Keep artwork external.
 
 ## MOD-017 production workflow
 

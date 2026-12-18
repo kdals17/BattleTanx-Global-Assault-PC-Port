@@ -10,6 +10,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -34,6 +35,55 @@ def cpu_ticks():
         return None, None
 
 
+def process_ticks(pid, executable):
+    # Count the game itself, excluding the launcher and unrelated processes.
+    try:
+        proc = Path("/proc") / str(pid)
+        if not (proc / "exe").samefile(executable):
+            return None
+        fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])  # utime + stime, thread group
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def identity(executable):
+    # Do all reads before launching. Two packs can share the same rt64.json.
+    result = {}
+    try:
+        result["binary_sha256"] = sha256(executable)
+        result["checkout"] = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    pack = os.getenv("BTGA_TEXTURE_PACK")
+    if not pack:
+        result["pack"] = "original" if os.getenv("BTGA_TEXTURE_PACK_ONLY") == "1" else "unknown"
+        return result
+    try:
+        root = Path(pack)
+        if root.is_file():
+            result["pack"] = sha256(root)
+        else:
+            files = [root / "rt64.json"] + sorted(
+                f for f in root.rglob("*") if f.suffix.lower() in {".dds", ".png"})
+            digest = hashlib.sha256()
+            for file in files:
+                digest.update(str(file.relative_to(root)).encode() + b"\0" + bytes.fromhex(sha256(file)))
+            result["pack"] = digest.hexdigest()
+    except OSError:
+        result["pack"] = "unknown"
+    return result
+
+
 def gpu_counters():
     result = {}
     for busy in Path("/sys/class/drm").glob("card*/device/gpu_busy_percent"):
@@ -44,13 +94,13 @@ def gpu_counters():
     return result
 
 
-def collect(output, launch):
+def collect(output, launch, executable):
     gpu_paths = gpu_counters()
     with (output / "game.log").open("w", encoding="utf-8") as log, (
         output / "utilization.csv"
     ).open("w", newline="", encoding="utf-8") as metrics:
         writer = csv.writer(metrics)
-        writer.writerow(("time_us", "cpu_total", "cpu_busy", *gpu_paths))
+        writer.writerow(("time_us", "cpu_total", "cpu_busy", "process_ticks", *gpu_paths))
         with subprocess.Popen(launch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, errors="replace") as process:
             def read_log():
@@ -64,7 +114,8 @@ def collect(output, launch):
             try:
                 while process.poll() is None:
                     now = time.monotonic_ns() // 1000
-                    writer.writerow((now, *cpu_ticks(), *(number(p) for p in gpu_paths.values())))
+                    writer.writerow((now, *cpu_ticks(), process_ticks(process.pid, executable),
+                                     *(number(p) for p in gpu_paths.values())))
                     try:
                         process.wait(timeout=0.25)
                     except subprocess.TimeoutExpired:
@@ -101,6 +152,19 @@ def rows(path, columns):
     return parsed
 
 
+def distribution(intervals):
+    ordered = sorted(intervals)
+    if not ordered:
+        return {"intervals": 0}
+    result = {"intervals": len(ordered), "duration_ms": round(sum(ordered), 3)}
+    for percentile in (50, 90, 95, 99):
+        result[f"p{percentile}_ms"] = ordered[math.ceil(len(ordered) * percentile / 100) - 1]
+    result["max_ms"] = ordered[-1]
+    result["slowest_1_percent_fps"] = round(1000 / statistics.mean(
+        ordered[-math.ceil(len(ordered) / 100):]), 2)
+    return result
+
+
 def describe_frames(frames):
     visible = [f for f in frames if f["submitted"] and f["source_w"] and f["source_h"]]
     summary = {"successful_visible_presents": len(visible),
@@ -111,12 +175,19 @@ def describe_frames(frames):
     first, last = visible[0], visible[-1]
     intervals = [(b["time_us"] - a["time_us"]) / 1000 for a, b in zip(visible, visible[1:])]
     elapsed = (last["time_us"] - first["time_us"]) / 1e6
-    if elapsed <= 0:
+    if elapsed <= 0 or min(intervals) <= 0:
         return summary, None
     slow = sorted(intervals, reverse=True)[:math.ceil(len(intervals) * .01)]
     sizes = Counter((x["source_w"], x["source_h"], x["output_w"], x["output_h"]) for x in visible)
     summary.update({
-        "duration_seconds": round(elapsed, 2),
+        "duration_seconds": elapsed,
+        "frametimes": distribution(intervals),
+        "gaps_over_20_ms": [
+            {"start_us": a["time_us"] - first["time_us"], "duration_ms": delta,
+             "active_start": a.get("gameplay"), "active_end": b.get("gameplay")}
+            for a, b, delta in zip(visible, visible[1:], intervals) if delta > 20
+        ],
+        "low_target_met": statistics.mean(slow) <= 1000 / 55,
         "presentation_fps": round(len(intervals) / elapsed, 2),
         "mean_frametime_ms": round(statistics.mean(intervals), 2),
         "median_frametime_ms": round(statistics.median(intervals), 2),
@@ -134,6 +205,9 @@ def describe_frames(frames):
         ],
     })
     if "gameplay" in first:
+        # Attribute intervals to their starting frame, retaining both endpoints for gaps.
+        for flag, name in ((1, "active"), (0, "inactive")):
+            summary[name] = distribution([d for f, d in zip(visible, intervals) if f["gameplay"] == flag])
         active_ms = sum(delta for f, delta in zip(visible, intervals) if f["gameplay"])
         active_updates = last["active_updates"] - first["active_updates"]
         clock_steps = [(b["guest_clock"] - a["guest_clock"]) % 2**32
@@ -193,6 +267,14 @@ def describe_utilization(path, bounds):
     if len(cpu) > 1 and cpu[-1][0] > cpu[0][0]:
         usage["system_cpu_busy_percent"] = round(100 * (cpu[-1][1] - cpu[0][1]) /
                                                  (cpu[-1][0] - cpu[0][0]), 2)
+    samples = [(int(r["time_us"]), int(r["process_ticks"])) for r in scoped
+               if (r.get("process_ticks") or "").isdigit()]
+    if len(samples) >= 2:
+        span = samples[-1][0] - samples[0][0]
+        ticks = samples[-1][1] - samples[0][1]
+        if span > 0 and ticks >= 0:
+            usage["process_cpu_percent_one_core"] = round(1e8 * ticks / os.sysconf("SC_CLK_TCK") / span, 2)
+            usage["process_sample_seconds"] = span / 1e6
     return usage
 
 
@@ -231,7 +313,7 @@ def describe_log(path):
                 elif re.match(r"^(RT64 renderer setup failed|Failed to create swap chain|Vulkan error:)", line):
                     counts["renderer_errors"] += 1
                 elif match := re.fullmatch(r"BTGA_SHUTDOWN (window_close|renderer_begin|renderer_end|"
-                                           r"runtime_returned|controllers_closed|audio_closed|window_destroyed|sdl_quit|host_cleanup_complete)\s*", line):
+                                           r"join_timeout|workers_joined|runtime_returned|controllers_closed|audio_closed|window_destroyed|sdl_quit|host_cleanup_complete)\s*", line):
                     counts[f"shutdown_{match[1]}"] += 1
     return settings, sorted(sampled_components), dict(counts), stopped
 
@@ -258,7 +340,7 @@ def pack_counts():
         return {}
 
 
-def bundle(directory, preset, vehicle, status):
+def bundle(directory, preset, vehicle, status, build=None):
     frames = rows(directory / "frames.csv",
                   ("time_us", "output_w", "output_h", "source_w", "source_h", "input_hz", "target_hz",
                    "msaa", "extra", "submitted", "vi", "game_updates", "replacement_uses"))
@@ -273,17 +355,38 @@ def bundle(directory, preset, vehicle, status):
         requested = int(os.environ.get("BTGA_BENCHMARK_SECONDS", "60"))
     except ValueError:
         requested = 60
-    target = requested if 0 < requested <= 3600 else 60
-    sufficient = bool(bounds and render["duration_seconds"] >= .95 * target and
-                      render.get("active_gameplay_percent", 0) >= 90 and stopped)
-    summary = {"format": "BTGA benchmark 3", "preset": preset, "requested_vehicle": vehicle,
+    complete = bool(bounds and requested == 60 and bounds[1] - bounds[0] >= 60_000_000
+                    and stopped == "automatic")
+    sufficient = complete and render.get("active_gameplay_percent", 0) >= 90
+    build = build or {}
+    checks = {
+        "complete_60s": complete,
+        "active_campaign": sufficient and render.get("mission_one_present_percent", 0) >= 90,
+        "presentation": bool(frames) and all(
+            (f["source_w"], f["source_h"], f["output_w"], f["output_h"],
+             f["target_hz"], f["msaa"]) == (2560, 1440, 2560, 1440, 60, 2) for f in frames),
+        "simulation": 29 <= render.get("active_guest_updates_per_second", 0) <= 31,
+        "identity": bool(build.get("binary_sha256") and build.get("pack", "unknown") != "unknown"),
+        "process_sample": utilization.get("process_sample_seconds", 0) >= 59,
+        "clean_exit": (status == 0 and not events.get("shutdown_join_timeout")
+                       and events.get("shutdown_workers_joined") == 1
+                       and events.get("shutdown_host_cleanup_complete") == 1),
+        "render_ok": not (events.get("renderer_errors") or events.get("texture_pack_errors")
+                          or render["unsuccessful_presents"]),
+    }
+    outcome = "inconclusive"
+    if all(checks.values()):
+        outcome = "pass" if render["low_target_met"] else "fail"
+    summary = {"format": "BTGA benchmark 4", "preset": preset, "requested_vehicle": vehicle,
+               "frames_sha256": sha256(directory / "frames.csv") if (directory / "frames.csv").is_file() else None,
+               "identity": build, "checks": checks, "low_target_fps": 55, "outcome": outcome,
                "process_exit_status": status, "capture_stop": stopped, "capture_target_seconds": requested,
                "sustained_gameplay_interval": sufficient,
                "render": render, "utilization": utilization,
                "settings": settings, "texture_pack": textures, "sampled_vehicle_components": sampled, "events": events}
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     label = os.environ.get("BTGA_BENCHMARK_LABEL", "")
-    if label not in {"MOD-014", "MOD-015", "MOD-016", "MOD-017"}:
+    if label not in {"MOD-014", "MOD-015", "MOD-016", "MOD-017", "MOD-018"}:
         label = "MOD-013"
     lines = [f"{label} · {preset} · process exit {status}"]
     if bounds:
@@ -313,6 +416,10 @@ def bundle(directory, preset, vehicle, status):
         lines.append("No timed gameplay interval. Press F9 once during active campaign play.")
     if bounds and not stopped:
         lines.append("The session ended before the capture stop.")
+    lines.append(f"60 s qualification {outcome} · 1% low target 55 FPS")
+    lines.extend(f"Missing or failed check {key}" for key, value in checks.items() if not value)
+    if "process_cpu_percent_one_core" in utilization:
+        lines.append(f"Game CPU {utilization['process_cpu_percent_one_core']}% (100% per core)")
     if "system_cpu_busy_percent" in utilization:
         lines.append(f"System CPU busy {utilization['system_cpu_busy_percent']}%")
     for device, percent in utilization.get("amd_gpu_busy_percent_by_pci", {}).items():
@@ -327,8 +434,37 @@ def bundle(directory, preset, vehicle, status):
     return summary
 
 
+def qualify_pair(first, second):
+    """Screen two independent captures of the same original-geometry pack."""
+    required = ("complete_60s", "active_campaign", "presentation", "simulation",
+                "identity", "process_sample", "clean_exit", "render_ok")
+    for sample in (first, second):
+        if (sample["format"] != "BTGA benchmark 4" or sample["low_target_fps"] != 55
+                or sample["preset"] != "geometry" or sample["requested_vehicle"] != "original"
+                or not all(sample["checks"][key] is True for key in required)
+                or not sample["settings"] or sample["events"].get("last_reported_pack_count") != 1
+                or sample["events"].get("last_registered_bindings", 0) <= 0
+                or type(sample["render"]["low_target_met"]) is not bool
+                or not all(re.fullmatch("[0-9a-f]{64}", value or "") for value in
+                           (sample["frames_sha256"], sample["identity"]["binary_sha256"], sample["identity"]["pack"]))):
+            return "inconclusive"
+    if (first["frames_sha256"] == second["frames_sha256"]
+            or first["identity"] != second["identity"] or first["settings"] != second["settings"]):
+        return "inconclusive"
+    return "pass" if all(s["render"]["low_target_met"] for s in (first, second)) else "fail"
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Use --qualify-pair FIRST.json SECOND.json to check two summaries.")
+    if sys.argv[1:2] == ["--qualify-pair"]:
+        parser.add_argument("--qualify-pair", nargs=2, type=Path, required=True)
+        paths = parser.parse_args().qualify_pair
+        try:
+            outcome = qualify_pair(*(json.loads(path.read_text()) for path in paths))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            outcome = "inconclusive"
+        print(f"Two 60 s samples at 55 FPS 1% low or higher · {outcome}")
+        raise SystemExit({"pass": 0, "fail": 1, "inconclusive": 3}[outcome])
     parser.add_argument("directory", type=Path)
     parser.add_argument("preset", choices=("modern", "geometry", "slice", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
     parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original", "breakwater", "imported"))
@@ -336,8 +472,10 @@ def main():
     args = parser.parse_args()
     if not args.launch:
         parser.error("missing game launch command")
-    status = collect(args.directory, args.launch)
-    bundle(args.directory, args.preset, args.vehicle, status)
+    executable = Path(os.getenv("BTGA_BENCHMARK_BINARY", args.launch[0])).resolve()
+    build = identity(executable)
+    status = collect(args.directory, args.launch, executable)
+    bundle(args.directory, args.preset, args.vehicle, status, build)
     raise SystemExit(status)
 
 

@@ -28,6 +28,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(btga_pc_core
     src/bootstrap_recovery.cpp
     src/campaign_presentation.cpp
+    src/campaign_replay.cpp
     src/client_resync.cpp
     src/authority_health.cpp
     src/authority_lease.cpp
@@ -86,6 +87,17 @@ else()
 endif()
 
 enable_testing()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_executable(btga_campaign_smoke tests/campaign_smoke.cpp)
+        target_link_libraries(btga_campaign_smoke PRIVATE btga_pc_core)
+        add_test(NAME btga_campaign_smoke COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/campaign_qa.py" synthetic
+            --binary "$<TARGET_FILE:btga_campaign_smoke>")
+        set_tests_properties(btga_campaign_smoke PROPERTIES TIMEOUT 20)
+    endif()
+endif()
 add_executable(btga_pc_tests tests/core_tests.cpp)
 target_link_libraries(btga_pc_tests PRIVATE btga_pc_core)
 add_test(NAME btga_pc_core COMMAND btga_pc_tests)
@@ -144,6 +156,25 @@ target_link_libraries(btga_pc_native_online_e2e PRIVATE btga_pc_core)
 add_executable(btga_dedicated_client_bot tests/dedicated_client_bot.cpp)
 target_link_libraries(btga_dedicated_client_bot PRIVATE btga_pc_core)
 
+option(BTGA_TEST_SHUTDOWN "Exercise pinned Linux guest workers without game data" OFF)
+if(BTGA_TEST_SHUTDOWN AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_subdirectory("${BTGA_N64_RUNTIME_ROOT}" "${CMAKE_BINARY_DIR}/N64ModernRuntime")
+    include(recomp/shutdown.cmake)
+    add_executable(btga_shutdown_test tests/shutdown.cpp recomp/runtime_patches.cpp)
+    target_include_directories(btga_shutdown_test PRIVATE include "${BTGA_N64_RUNTIME_ROOT}/N64Recomp/include")
+    target_compile_options(btga_shutdown_test PRIVATE -ffunction-sections -fdata-sections -fno-strict-aliasing)
+    target_link_options(btga_shutdown_test PRIVATE -Wl,--gc-sections
+        -Wl,--wrap=_Z19run_thread_functionPhmmm -Wl,--wrap=yield_self_1ms -Wl,--wrap=munmap)
+    target_link_libraries(btga_shutdown_test PRIVATE librecomp ultramodern btga_pc_core)
+    add_test(NAME shutdown_watchdog COMMAND "${CMAKE_COMMAND}"
+        "-DTEST_BINARY=$<TARGET_FILE:btga_shutdown_test>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shutdown_timeout.cmake")
+    set_tests_properties(shutdown_watchdog PROPERTIES TIMEOUT 12 ENVIRONMENT "BTGA_SHUTDOWN_TRACE=1")
+    foreach(case RANGE 0 22)
+        add_test(NAME shutdown_${case} COMMAND btga_shutdown_test ${case})
+        set_tests_properties(shutdown_${case} PROPERTIES TIMEOUT 5 ENVIRONMENT "BTGA_SHUTDOWN_TRACE=1")
+    endforeach()
+endif()
+
 if(BTGA_BUILD_RECOMP)
     set(BTGA_RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/recomp/generated/functions")
     set(BTGA_RECOMP_HEADER "${BTGA_RECOMP_DIR}/funcs.h")
@@ -201,7 +232,12 @@ if(BTGA_BUILD_RECOMP)
                 "port/pc/recomp/prepare.sh.")
         endif()
 
-        add_subdirectory("${BTGA_N64_RUNTIME_ROOT}" "${CMAKE_BINARY_DIR}/N64ModernRuntime")
+        if(NOT TARGET ultramodern)
+            add_subdirectory("${BTGA_N64_RUNTIME_ROOT}" "${CMAKE_BINARY_DIR}/N64ModernRuntime")
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                include(recomp/shutdown.cmake)
+            endif()
+        endif()
         # N64ModernRuntime currently adds a GCC-style warning suppression
         # unconditionally. MSVC parses it as /W... and rejects the build.
         if(MSVC)

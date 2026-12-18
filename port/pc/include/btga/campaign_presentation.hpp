@@ -21,6 +21,7 @@ struct GuestTiming {
     std::chrono::steady_clock::time_point observed{};
 };
 
+bool active_campaign_mission_one(std::span<const std::uint8_t> rdram);
 void observe_guest_update(std::span<const std::uint8_t> rdram);
 GuestTiming guest_timing();
 

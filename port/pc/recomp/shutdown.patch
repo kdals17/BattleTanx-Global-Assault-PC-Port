@@ -1,0 +1,138 @@
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -2,0 +3,7 @@
++#include <atomic>
++#include <mutex>
++#include <unordered_set>
++
++extern std::atomic_bool exited;
++static std::mutex guests_mutex;
++static std::unordered_set<struct UltraThreadContext*> guests;
+@@ -153,0 +161 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -154,0 +163 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -162,0 +172 @@
++    if (exited.load()) return;
+@@ -167,0 +178 @@
++    if (exited.load()) return;
+@@ -168,0 +180 @@
++        if (exited.load()) return;
+@@ -177,0 +190 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -183,0 +197 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -211 +225 @@
+-    if (self->context == thread_context) {
++    if (!exited.load() && self->context == thread_context) {
+@@ -225 +239 @@
+-    if (self->context == thread_context) {
++    if (!exited.load() && self->context == thread_context) {
+@@ -234,0 +249 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -251,0 +267,4 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
++    // Hold the publication lock through initialization, before touching the guest record.
++    std::lock_guard lock(guests_mutex);
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -268,0 +288 @@
++    guests.insert(context);
+@@ -354,0 +375 @@
++            if (exited.load()) break; // Remaining set owns all unjoined handles.
+@@ -355,0 +377,2 @@
++            std::lock_guard lock(guests_mutex);
++            guests.erase(to_delete);
+@@ -371 +394,12 @@
+-}
++    // No cleaner remains. A creator holding the lock must finish publishing
++    // first, and later creators see exited under the same lock.
++    decltype(guests) remaining;
++    {
++        std::lock_guard lock(guests_mutex);
++        remaining.swap(guests);
++    }
++    for (auto* ctx : remaining) ctx->running.signal();
++    for (auto* ctx : remaining) ctx->host_thread.join();
++    // A scheduler in flight may still have a peer's context until all join.
++    for (auto* ctx : remaining) delete ctx;
++}
+--- a/ultramodern/src/mesgqueue.cpp
++++ b/ultramodern/src/mesgqueue.cpp
+@@ -8,0 +9 @@
++extern std::atomic_bool exited;
+@@ -43,0 +45 @@
++        if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -53,0 +56 @@
++    if (::exited.load()) throw ultramodern::thread_terminated{};
+@@ -55 +58,4 @@
+-    external_messages.wait_dequeue(to_send);
++    while (!external_messages.wait_dequeue_timed(to_send, std::chrono::milliseconds{10})) {
++        if (::exited.load()) throw ultramodern::thread_terminated{};
++    }
++    if (::exited.load()) throw ultramodern::thread_terminated{};
+@@ -61,0 +68 @@
++    if (::exited.load()) throw ultramodern::thread_terminated{};
+@@ -63,0 +71 @@
++        if (::exited.load()) throw ultramodern::thread_terminated{};
+@@ -92,0 +101 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -131,0 +141 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+--- a/ultramodern/src/scheduling.cpp
++++ b/ultramodern/src/scheduling.cpp
+@@ -2,0 +3,2 @@
++extern std::atomic_bool exited;
++
+@@ -3,0 +6 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+@@ -18,0 +22 @@
++    if (exited.load()) throw ultramodern::thread_terminated{};
+--- a/ultramodern/src/timer.cpp
++++ b/ultramodern/src/timer.cpp
+@@ -40 +40 @@
+-using Action = std::variant<AddTimerAction, RemoveTimerAction>;
++using Action = std::variant<AddTimerAction, RemoveTimerAction, std::monostate>;
+@@ -103,0 +104 @@
++            if (std::holds_alternative<std::monostate>(cur_action)) return;
+@@ -109,0 +111 @@
++            if (std::holds_alternative<std::monostate>(cur_action)) return;
+@@ -128,0 +131 @@
++            if (std::holds_alternative<std::monostate>(cur_action)) return;
+@@ -145 +148,6 @@
+-    timer_context.thread.detach();
++}
++
++void btga_join_timer() {
++    if (!timer_context.thread.joinable()) return;
++    timer_context.action_queue.enqueue(std::monostate{});
++    timer_context.thread.join();
+--- a/librecomp/src/recomp.cpp
++++ b/librecomp/src/recomp.cpp
+@@ -1,0 +2 @@
++#include "shutdown_watchdog.hpp"
+@@ -550,0 +552 @@
++void btga_join_timer();
+@@ -554,0 +557 @@
++    shutdown_watchdog();
+@@ -559,2 +562 @@
+-    std::lock_guard<std::mutex> lock(current_game_mutex);
+-    current_game.reset();
++    // Guest startup and save callbacks can still reference current_game.
+@@ -991,0 +994,3 @@
++    game_thread.join();
++    ultramodern::join_thread_cleaner_thread();
++    ::btga_join_timer();
+@@ -993,2 +997,0 @@
+-
+-    game_thread.join();
+@@ -996 +998,0 @@
+-    ultramodern::join_thread_cleaner_thread();
+@@ -997,0 +1000,8 @@
++    {
++        std::lock_guard<std::mutex> lock(current_game_mutex);
++        current_game.reset();
++    }
++    shutdown_watchdog().request_stop();
++    shutdown_watchdog().join();
++    if (std::getenv("BTGA_SHUTDOWN_TRACE"))
++        std::fprintf(stderr, "BTGA_SHUTDOWN workers_joined\n");
