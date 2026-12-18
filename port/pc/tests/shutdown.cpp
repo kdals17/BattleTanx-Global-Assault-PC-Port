@@ -1,0 +1,96 @@
+// Exercise the real Linux host, scheduler, timer, polling patches and munmap.
+// Substitute only the translated guest entry point and graphics device.
+#include <array>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include "librecomp/game.hpp"
+
+extern "C" int btga_dedicated_enabled() { return 0; }
+extern "C" int btga_dedicated_client_enabled() { return 0; }
+extern "C" void func_80098B40(uint8_t*, recomp_context*);
+extern "C" void func_800A1384(uint8_t*, recomp_context*);
+extern "C" void func_80079FF0(uint8_t*, recomp_context*);
+extern "C" void func_8007A818(uint8_t*, recomp_context*);
+
+namespace {
+std::atomic<uint8_t*> memory{};
+std::atomic<bool> entered{}, unwound{}, renderer_closed{};
+int scenario;
+
+class Renderer final : public ultramodern::renderer::RendererContext {
+public:
+    Renderer() { setup_result = ultramodern::renderer::SetupResult::Success; }
+    bool valid() override { return true; }
+    bool update_config(const ultramodern::renderer::GraphicsConfig&,
+                       const ultramodern::renderer::GraphicsConfig&) override { return true; }
+    void enable_instant_present() override {}
+    void send_dl(const OSTask*) override {}
+    void send_dummy_workload(uint32_t) override {}
+    void update_screen() override {}
+    void shutdown() override { renderer_closed = unwound.load(); }
+    uint32_t get_display_framerate() const override { return 60; }
+    float get_resolution_scale() const override { return 1.0F; }
+};
+
+std::unique_ptr<ultramodern::renderer::RendererContext> create_renderer(
+    uint8_t* rdram, ultramodern::renderer::WindowHandle, bool) {
+    memory = rdram;
+    return std::make_unique<Renderer>();
+}
+
+void drive(void*) {
+    static bool started = false;
+    auto* rdram = memory.load();
+    if (!rdram) return;
+    if (!started) {
+        started = true;
+        // One active guest and one suspended guest. A long timer must be
+        // interrupted without waiting for its deadline.
+        osCreateThread(rdram, 0x80001000, 1, 1, 0, 0x80004000, 1);
+        osCreateThread(rdram, 0x80002000, 2, 2, 0, 0x80008000, 1);
+        if (scenario % 2) osSetTimer(rdram, 0x80003000, 468750000, 0, 0, 0);
+        osStartThread(rdram, 0x80001000);
+    } else if (entered) {
+        ultramodern::quit();
+    }
+}
+}
+
+// GNU ld --wrap redirects the scheduler's call to run_thread_function.
+extern "C" void __wrap__Z19run_thread_functionPhmmm(
+    uint8_t* rdram, uint64_t entry, uint64_t, uint64_t) {
+    if (entry != 1) std::abort();
+    constexpr int32_t state = 0x80010000;
+    MEM_W(0, int32_t(0x80219230)) = 1;
+    MEM_W(0, int32_t(0x801144F8)) = state;
+    MEM_W(0, int32_t(0x80114500)) = state;
+    MEM_W(0xC4, state) = 1;
+    if (scenario % 5 == 4) {
+        MEM_H(0xB0, state) = -1;
+        MEM_H(0xB2, state) = 0;
+        MEM_H(0xB4, state) = 1;
+        MEM_H(0xB6, state) = 2;
+    }
+    entered = true;
+    try {
+        constexpr auto polls = std::array{func_80098B40, func_800A1384, func_80079FF0,
+                                          func_8007A818, func_8007A818};
+        polls[scenario % polls.size()](rdram, nullptr);
+        std::abort(); // Must unwind, never resume translated execution.
+    } catch (const ultramodern::thread_terminated&) {
+        unwound = true;
+        throw;
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
+    scenario = std::atoi(argv[1]);
+    recomp::register_config_path(std::filesystem::current_path() / ("shutdown-" + std::to_string(scenario)));
+    recomp::start({.window_handle = reinterpret_cast<SDL_Window*>(1),
+                   .renderer_callbacks = {.create_render_context = create_renderer},
+                   .gfx_callbacks = {.update_gfx = drive}});
+    if (!entered || !unwound || !renderer_closed) return 1;
+    std::puts("SYNTHETIC_SHUTDOWN host_cleanup_complete");
+}

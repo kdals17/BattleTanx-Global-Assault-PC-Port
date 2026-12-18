@@ -10,6 +10,10 @@
 #include <unordered_map>
 
 #include "recomp.h"
+#ifdef __linux__
+#include "ultramodern/ultramodern.hpp"
+extern std::atomic_bool exited;
+#endif
 #include "btga/campaign_presentation.hpp"
 #include "btga/gameplay_digest.hpp"
 #include "btga/model_capture.hpp"
@@ -769,7 +773,18 @@ extern "C" void btga_audio_volume_step(std::uint8_t* rdram, recomp_context*) {
     apply_audio_bus_volumes(rdram);
 }
 
+namespace {
+// Unwind to the scheduler instead of returning to translated callers. Only
+// the worker joins in shutdown.patch guarantee that RDRAM is still mapped.
+void check_guest_exit() {
+#ifdef __linux__
+    if (exited.load(std::memory_order_acquire)) throw ultramodern::thread_terminated{};
+#endif
+}
+}
+
 extern "C" void func_80098B40(std::uint8_t* rdram, recomp_context*) {
+    check_guest_exit();
     constexpr gpr controller_read_pending = static_cast<gpr>(static_cast<std::int32_t>(0x80219230U));
     // The authority has no local controller DMA. Its canonical controller
     // state was frozen from authenticated network samples before this update.
@@ -778,10 +793,12 @@ extern "C" void func_80098B40(std::uint8_t* rdram, recomp_context*) {
         // The R4300 is preempted by VI interrupts in this loop. Cooperatively
         // yield on the host so the scheduler and controller worker can run.
         yield_self_1ms(rdram);
+        check_guest_exit();
     }
 }
 
 extern "C" void func_800A1384(std::uint8_t* rdram, recomp_context*) {
+    check_guest_exit();
     constexpr gpr scheduler_state = static_cast<gpr>(static_cast<std::int32_t>(0x80222930U));
     for (;;) {
         const std::uint16_t kind = MEM_HU(0x1F0, scheduler_state);
@@ -793,10 +810,12 @@ extern "C" void func_800A1384(std::uint8_t* rdram, recomp_context*) {
         // The original repeatedly snapshots this record until an interrupt
         // updates it. Let the cooperative scheduler deliver that interrupt.
         yield_self_1ms(rdram);
+        check_guest_exit();
     }
 }
 
 extern "C" void func_80079FF0(std::uint8_t* rdram, recomp_context*) {
+    check_guest_exit();
     constexpr gpr state_global = static_cast<gpr>(static_cast<std::int32_t>(0x801144F8U));
     const gpr state = MEM_W(0, state_global);
     const gpr source = ADD32(state, 0xC8);
@@ -806,6 +825,7 @@ extern "C" void func_80079FF0(std::uint8_t* rdram, recomp_context*) {
         // The original loop is interrupted by the N64 scheduler. Yield to the
         // cooperative host scheduler so the task-completion interrupt can run.
         yield_self_1ms(rdram);
+        check_guest_exit();
     }
 
     const gpr destination = ADD32(state, 0x90 + (MEM_HU(0xC0, state) << 4));
@@ -828,15 +848,18 @@ std::int16_t find_free_render_slot(std::uint8_t* rdram, gpr context) {
 }
 
 extern "C" void func_8007A818(std::uint8_t* rdram, recomp_context*) {
+    check_guest_exit();
     constexpr gpr context_global = static_cast<gpr>(static_cast<std::int32_t>(0x80114500U));
     const gpr context = MEM_W(0, context_global);
 
     while (MEM_H(0xB0, context) != -1) {
         yield_self_1ms(rdram);
+        check_guest_exit();
     }
 
     while (find_free_render_slot(rdram, context) == -1) {
         yield_self_1ms(rdram);
+        check_guest_exit();
     }
 
     const gpr current_context = MEM_W(0, context_global);
