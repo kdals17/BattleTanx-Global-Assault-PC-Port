@@ -33,9 +33,9 @@ The native port boots the owner's private USA Rev 0 ROM through local N64Recomp/
 | MOD-017 | Private asset inventory, capture-backed mappings, resumable RT64 staging and reversible registry, and static Tripo GLB conversion |
 | BT-MOD-018 | Linux shutdown barrier, benchmark format 4, offline replay feasibility probe and Rampart delivery criteria |
 
-## BT-MOD-018 review
+## BT-MOD-018A independent review
 
-Use the [Linux acceptance guide](docs/BT-MOD-018.md) and [Rampart contract](docs/BT-MOD-018-RAMPART.md). The ROM-free shutdown and synthetic replay checks passed. RUNTIME-001 needs the physical 20-close soak. The owner still needs to establish a full 60-second baseline, confirm three equivalent retail replays and check profile reload. Keep original geometry until reviewed art arrives.
+Use the [Linux acceptance guide](docs/BT-MOD-018.md) and [Rampart contract](docs/BT-MOD-018-RAMPART.md). Keep [PR #1](https://github.com/kdals17/BattleTanx-Global-Assault-PC-Port/pull/1) in draft. Linux RUNTIME-001 blocks merge pending 20 physical closes plus loading and transition checks and a clean host core history. Windows remains open and deferred. The uncontrolled MOD-017 slowdown needs two qualifying 60-second samples and a pack comparison if sustained. Synthetic checks passed. Retail still needs three equivalent seeded replays, a fourth run showing a gameplay change, profile reload and original-geometry checks. Keep artwork external.
 
 ## MOD-017 production workflow
 
