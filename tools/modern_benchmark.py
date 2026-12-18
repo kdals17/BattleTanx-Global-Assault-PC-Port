@@ -10,6 +10,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -312,7 +313,7 @@ def describe_log(path):
                 elif re.match(r"^(RT64 renderer setup failed|Failed to create swap chain|Vulkan error:)", line):
                     counts["renderer_errors"] += 1
                 elif match := re.fullmatch(r"BTGA_SHUTDOWN (window_close|renderer_begin|renderer_end|"
-                                           r"workers_joined|runtime_returned|controllers_closed|audio_closed|window_destroyed|sdl_quit|host_cleanup_complete)\s*", line):
+                                           r"join_timeout|workers_joined|runtime_returned|controllers_closed|audio_closed|window_destroyed|sdl_quit|host_cleanup_complete)\s*", line):
                     counts[f"shutdown_{match[1]}"] += 1
     return settings, sorted(sampled_components), dict(counts), stopped
 
@@ -367,7 +368,9 @@ def bundle(directory, preset, vehicle, status, build=None):
         "simulation": 29 <= render.get("active_guest_updates_per_second", 0) <= 31,
         "identity": bool(build.get("binary_sha256") and build.get("pack", "unknown") != "unknown"),
         "process_sample": utilization.get("process_sample_seconds", 0) >= 59,
-        "clean_exit": status == 0 and events.get("shutdown_host_cleanup_complete") == 1,
+        "clean_exit": (status == 0 and not events.get("shutdown_join_timeout")
+                       and events.get("shutdown_workers_joined") == 1
+                       and events.get("shutdown_host_cleanup_complete") == 1),
         "render_ok": not (events.get("renderer_errors") or events.get("texture_pack_errors")
                           or render["unsuccessful_presents"]),
     }
@@ -375,6 +378,7 @@ def bundle(directory, preset, vehicle, status, build=None):
     if all(checks.values()):
         outcome = "pass" if render["low_target_met"] else "fail"
     summary = {"format": "BTGA benchmark 4", "preset": preset, "requested_vehicle": vehicle,
+               "frames_sha256": sha256(directory / "frames.csv") if (directory / "frames.csv").is_file() else None,
                "identity": build, "checks": checks, "low_target_fps": 55, "outcome": outcome,
                "process_exit_status": status, "capture_stop": stopped, "capture_target_seconds": requested,
                "sustained_gameplay_interval": sufficient,
@@ -430,8 +434,37 @@ def bundle(directory, preset, vehicle, status, build=None):
     return summary
 
 
+def qualify_pair(first, second):
+    """Screen two independent captures of the same original-geometry pack."""
+    required = ("complete_60s", "active_campaign", "presentation", "simulation",
+                "identity", "process_sample", "clean_exit", "render_ok")
+    for sample in (first, second):
+        if (sample["format"] != "BTGA benchmark 4" or sample["low_target_fps"] != 55
+                or sample["preset"] != "geometry" or sample["requested_vehicle"] != "original"
+                or not all(sample["checks"][key] is True for key in required)
+                or not sample["settings"] or sample["events"].get("last_reported_pack_count") != 1
+                or sample["events"].get("last_registered_bindings", 0) <= 0
+                or type(sample["render"]["low_target_met"]) is not bool
+                or not all(re.fullmatch("[0-9a-f]{64}", value or "") for value in
+                           (sample["frames_sha256"], sample["identity"]["binary_sha256"], sample["identity"]["pack"]))):
+            return "inconclusive"
+    if (first["frames_sha256"] == second["frames_sha256"]
+            or first["identity"] != second["identity"] or first["settings"] != second["settings"]):
+        return "inconclusive"
+    return "pass" if all(s["render"]["low_target_met"] for s in (first, second)) else "fail"
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Use --qualify-pair FIRST.json SECOND.json to check two summaries.")
+    if sys.argv[1:2] == ["--qualify-pair"]:
+        parser.add_argument("--qualify-pair", nargs=2, type=Path, required=True)
+        paths = parser.parse_args().qualify_pair
+        try:
+            outcome = qualify_pair(*(json.loads(path.read_text()) for path in paths))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            outcome = "inconclusive"
+        print(f"Two 60 s samples at 55 FPS 1% low or higher · {outcome}")
+        raise SystemExit({"pass": 0, "fail": 1, "inconclusive": 3}[outcome])
     parser.add_argument("directory", type=Path)
     parser.add_argument("preset", choices=("modern", "geometry", "slice", "remastered", "enhanced", "conservative", "ultra", "performance", "original"))
     parser.add_argument("vehicle", choices=("cinder-enhanced", "cinder-standard", "custom", "original", "breakwater", "imported"))

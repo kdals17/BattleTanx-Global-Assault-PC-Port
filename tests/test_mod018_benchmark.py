@@ -32,6 +32,11 @@ class BenchmarkTests(unittest.TestCase):
                       "submitted,vi,game_updates,replacement_uses,active_updates,guest_clock,gameplay,"
                       "world_draws,visibility_cap_hits,resident_dds,consumed_hashes,mission_one")
             (root / "game.log").write_text("BTGA_VIDEO benchmark stopped automatically after 60 s\n"
+                                           "BTGA_VIDEO settings scale=6 aspect=16:9 target=60 requested_msaa=2 "
+                                           "vsync=1 grade=1 filter=1 three_point=0\n"
+                                           "BTGA_VIDEO texture_packs_loaded=1\n"
+                                           "BTGA_VIDEO texture_bindings_registered=10\n"
+                                           "BTGA_SHUTDOWN workers_joined\n"
                                            "BTGA_SHUTDOWN host_cleanup_complete\n")
             (root / "utilization.csv").write_text(
                 f"time_us,process_ticks\n0,0\n59000000,{118 * os.sysconf('SC_CLK_TCK')}\n")
@@ -45,7 +50,7 @@ class BenchmarkTests(unittest.TestCase):
                                 f"{i//2},{i//2},{int(i != 0)},0,0,0,0,1")
                 (root / "frames.csv").write_text("\n".join(rows))
                 with contextlib.redirect_stdout(io.StringIO()):
-                    return bench.bundle(root, "geometry", "original", 0, {"binary_sha256": "a", "pack": "b"})
+                    return bench.bundle(root, "geometry", "original", 0, {"binary_sha256": "a"*64, "pack": "b"*64})
 
             self.assertEqual(sample(59_999_999, [])["outcome"], "inconclusive")
             result = sample(60_000_000, [1])
@@ -54,4 +59,15 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(result["render"]["inactive"]["intervals"], 1)
             self.assertEqual(result["render"]["gaps_over_20_ms"], [
                 {"start_us": 0, "duration_ms": 26.666, "active_start": 0, "active_end": 1}])
-            self.assertEqual(sample(60_000_000, range(1, 90, 2))["outcome"], "fail")
+            slow = sample(60_000_000, range(1, 90, 2))
+            self.assertEqual(slow["outcome"], "fail")
+            other = sample(60_000_001, [])
+            self.assertEqual(bench.qualify_pair(result, other), "pass")
+            self.assertEqual(bench.qualify_pair(result, result), "inconclusive")
+            self.assertEqual(bench.qualify_pair(result, slow), "fail")
+            self.assertEqual(bench.qualify_pair(result, sample(59_999_999, [])), "inconclusive")
+            other["identity"]["pack"] = "c"*64
+            self.assertEqual(bench.qualify_pair(result, other), "inconclusive")
+            with (root / "game.log").open("a") as log:
+                log.write("BTGA_SHUTDOWN join_timeout\n")
+            self.assertEqual(sample(60_000_000, [])["outcome"], "inconclusive")
